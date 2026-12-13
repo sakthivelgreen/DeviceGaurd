@@ -4,7 +4,6 @@ package com.devguard.mdm
 import android.app.TimePickerDialog
 import android.content.Intent
 import android.provider.Settings
-import android.text.InputType
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -20,7 +19,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.UUID
 
-/** Screen time: usage today + 7 days, daily limits, temporary unlock, schedules (apps + sites). */
+/** Screen time: usage today + 7 days, daily limits (Snapchat's is locked from the PC), temporary unlock, schedules. */
 class ScreenTimeActivity : BaseActivity() {
     private var today: Map<String, Long> = emptyMap()
     private var week: List<Long> = emptyList()           // total per day, index 0 = today
@@ -45,7 +44,7 @@ class ScreenTimeActivity : BaseActivity() {
         }
     }
 
-    private fun label(pkg: String) = Blocklist.label(this, pkg)
+    private fun label(pkg: String) = Apps.label(this, pkg)
     /** Reads the user apps (package, name) in the background, then calls [then] (D-02, P-02). */
     private fun withUserApps(then: (List<Pair<String, String>>) -> Unit) =
         inBackground({ Apps.userApps(this).map { it.first.packageName to it.second } }, then)
@@ -53,12 +52,14 @@ class ScreenTimeActivity : BaseActivity() {
     private fun render() {
         val owner = Mdm(this).isOwner
         val access = ScreenTime.hasUsageAccess(this)
-        val limits = ScreenTime.limits(this)
+        val limits = ScreenTime.effectiveLimits(this) // includes the locked Snapchat limit
         val paused = Prefs.stSuspended(this)
+        val snapLocked = ScreenTime.snapLocked(this)
         scrollPage("Screen time", back = true, subtitle = if (loaded) "Today: ${ScreenTime.fmt(today.values.sum())}" else "Loading…") {
             if (!owner) card { text("⚠️ Device Owner required", 14f, bold = true, color = Palette.ORANGE) }
             if (!access) card {
                 text("⚠️ Usage access needed", 15f, bold = true, color = Palette.ORANGE)
+                if (snapLocked) text("Snapchat stays paused until usage access is on (its locked limit can't be counted without it).", 13f, bold = true, color = Palette.RED)
                 text("Daily limits and the usage dashboard need DeviceGuard to read app usage. Turn on Usage access for DeviceGuard, or run once on the PC:", 13f)
                 text(ScreenTime.ADB_USAGE, 12f, bold = true).setTextIsSelectable(true)
                 button("Open Usage access settings", outlined = true) {
@@ -77,26 +78,40 @@ class ScreenTimeActivity : BaseActivity() {
                 top.forEach { addView(usageRow(it, today[it] ?: 0L, limits[it], it in paused)) }
             }
 
+            // ---- Snapchat lock (PC only) ----
+            card("Snapchat limit") {
+                if (snapLocked) {
+                    val used = today[ScreenTime.SNAPCHAT] ?: 0L
+                    text("🔒 ${ScreenTime.snapMinutes(context)} minutes a day", 16f, bold = true, color = Palette.INDIGO)
+                    if (loaded) text("Used today: ${ScreenTime.fmt(used)}" + (if (ScreenTime.SNAPCHAT in paused) " · ⛔ paused until midnight" else ""), 13f)
+                    text("Locked: it can't be changed, removed or extended here. Only the PC can change it.", 12f).alpha = 0.7f
+                } else text("No locked limit (turned off from the PC).", 13f).alpha = 0.7f
+                commandRow("Turn the limit off:", AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_OFF))
+                commandRow("Turn it on (minutes optional, default ${ScreenTime.SNAP_DEFAULT_MIN}):",
+                    AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_ON, "--ei minutes ${ScreenTime.SNAP_DEFAULT_MIN}"))
+            }
+
             // ---- Daily limits ----
             card("Daily limits") {
                 text("When an app reaches its limit it's paused until midnight. You can allow extra time from here.", 12f).alpha = 0.7f
                 if (limits.isEmpty()) text("No limits yet.", 13f).alpha = 0.6f
                 limits.toSortedMap().forEach { (pkg, min) ->
-                    text("⏱  ${label(pkg)}: $min min/day", 15f).setOnClickListener { appMenu(pkg) }
+                    val lock = if (ScreenTime.isLocked(context, pkg)) "🔒 " else "⏱  "
+                    text("$lock${label(pkg)}: $min min/day", 15f).setOnClickListener { appMenu(pkg) }
                 }
                 button("Add a daily limit", outlined = true) { pickApp("Limit which app?") { setLimitDialog(it) } }.isEnabled = owner && access
             }
 
             // ---- Schedules ----
             card("Schedules") {
-                text("Block apps and websites at set times, e.g. study hours or bedtime.", 12f).alpha = 0.7f
+                text("Pause apps at set times, e.g. study hours or bedtime.", 12f).alpha = 0.7f
                 val list = ScreenTime.schedules(this@ScreenTimeActivity)
                 if (list.isEmpty()) text("No schedules yet.", 13f).alpha = 0.6f
                 list.sortedBy { it.start }.forEach { s ->
                     val active = ScreenTime.isActive(s)
                     switchRow(
                         (if (active) "🔴 " else "") + s.name,
-                        "${days(s.days)} · ${ScreenTime.fmtTime(s.start)}–${ScreenTime.fmtTime(s.end)} · ${s.apps.size} apps · ${s.sites.size} sites",
+                        "${days(s.days)} · ${ScreenTime.fmtTime(s.start)}–${ScreenTime.fmtTime(s.end)} · ${s.apps.size} apps",
                         s.enabled, owner,
                     ) { _, on ->
                         ScreenTime.saveSchedule(this@ScreenTimeActivity, s.copy(enabled = on))
@@ -167,6 +182,7 @@ class ScreenTimeActivity : BaseActivity() {
     }
 
     private fun appMenu(pkg: String) {
+        if (ScreenTime.isLocked(this, pkg)) { lockedInfo(); return }
         val opts = mutableListOf("Set daily limit…")
         if (pkg in ScreenTime.limits(this)) opts += "Remove limit"
         opts += listOf("Allow 15 more minutes", "Allow 30 more minutes", "Allow 1 more hour")
@@ -182,12 +198,25 @@ class ScreenTimeActivity : BaseActivity() {
     }
 
     private fun allow(pkg: String, min: Int) {
-        inBackground({ ScreenTime.allowFor(this, pkg, min) }) { toast("${label(pkg)} allowed for $min min"); render() }
+        inBackground({ ScreenTime.allowFor(this, pkg, min) }) { ok ->
+            toast(if (ok) "${label(pkg)} allowed for $min min" else "${label(pkg)}'s limit is locked from the PC"); render()
+        }
+    }
+
+    /** Snapchat's limit is PC-only: no menu, just how to change it. */
+    private fun lockedInfo() {
+        val col = column()
+        col.text("Snapchat's daily limit (${ScreenTime.snapMinutes(this)} min) is locked. It can't be changed, removed or extended on the phone. From the PC:", 14f)
+        col.commandRow("Turn the limit off:", AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_OFF))
+        col.commandRow("Turn it on / change the minutes:", AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_ON, "--ei minutes ${ScreenTime.SNAP_DEFAULT_MIN}"))
+        MaterialAlertDialogBuilder(this).setTitle("Snapchat limit").setView(android.widget.ScrollView(this).apply { addView(col) })
+            .setPositiveButton("OK", null).show()
     }
 
     private fun reevaluate() = inBackground({ ScreenTime.evaluate(this) }) { render() }
 
     private fun setLimitDialog(pkg: String) {
+        if (ScreenTime.isLocked(this, pkg)) { lockedInfo(); return }
         AppControl.protectedReason(this, pkg)?.let { toast(it); return }
         MaterialAlertDialogBuilder(this).setTitle("Daily limit: ${label(pkg)}")
             .setItems(LIMIT_OPTIONS.map { if (it < 60) "$it minutes" else "${it / 60} h ${if (it % 60 > 0) "${it % 60} min" else ""}".trim() }.toTypedArray()) { _, i ->
@@ -202,7 +231,7 @@ class ScreenTimeActivity : BaseActivity() {
 
     // ---------- schedule editor ----------
     private fun editSchedule(existing: ScreenTime.Schedule?) {
-        var s = existing ?: ScreenTime.Schedule(UUID.randomUUID().toString(), "Study time", 31, 9 * 60, 17 * 60, emptySet(), emptySet(), true)
+        var s = existing ?: ScreenTime.Schedule(UUID.randomUUID().toString(), "Study time", 31, 9 * 60, 17 * 60, emptySet(), true)
         val col = column()
         col.text("Name", 12f).alpha = 0.7f
         val name = EditText(this).apply { setText(s.name); isSingleLine = true }
@@ -240,27 +269,18 @@ class ScreenTimeActivity : BaseActivity() {
         } }
         col.addView(appsBtn)
 
-        col.text("Websites to block (comma separated, e.g. youtube.com, instagram.com)", 12f).alpha = 0.7f
-        val sites = EditText(this).apply {
-            setText(s.sites.sorted().joinToString(", "))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        }
-        col.addView(sites)
-        col.text("Websites are blocked in Chrome (and browsers that accept its rules) while the schedule is on.", 11f).alpha = 0.6f
-
         val dlg = MaterialAlertDialogBuilder(this).setTitle(if (existing == null) "New schedule" else "Edit schedule")
             .setView(android.widget.ScrollView(this).apply { addView(col) })
             .setPositiveButton("Save") { _, _ ->
                 val mask = boxes.foldIndexed(0) { i, acc, b -> if (b.isChecked) acc or (1 shl i) else acc }
-                val siteSet = sites.text.toString().split(',', ' ', '\n').mapNotNull { WebFilter.normalize(it) }.toSet()
-                val final = s.copy(name = name.text.toString().ifBlank { "Schedule" }, days = mask, sites = siteSet)
+                val final = s.copy(name = name.text.toString().ifBlank { "Schedule" }, days = mask)
                 if (final.days == 0 || final.start == final.end) { toast("Pick at least one day and different start/end times"); return@setPositiveButton }
                 ScreenTime.saveSchedule(this, final)
                 reevaluate()
             }
             .setNegativeButton("Cancel", null)
         if (existing != null) dlg.setNeutralButton("Delete") { _, _ ->
-            confirm("Delete ${existing.name}?", "Its apps and sites are unblocked if it's active now.", "Delete") {
+            confirm("Delete ${existing.name}?", "Its apps are un-paused if it's active now.", "Delete") {
                 ScreenTime.deleteSchedule(this, existing.id); reevaluate()
             }
         }

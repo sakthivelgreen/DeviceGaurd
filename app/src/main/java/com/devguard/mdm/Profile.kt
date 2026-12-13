@@ -6,8 +6,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Export / import of the whole policy profile as JSON, e.g. to restore everything after a factory reset.
- * Secrets (PIN, recovery code, authenticator secret, tokens) are never exported.
+ * Export / import of the policy profile as JSON, e.g. to restore everything after a factory reset.
+ * Secrets (PIN, recovery code, authenticator secret, tokens) are never exported, and the PC-only settings
+ * (social media block, Snapchat limit, Private DNS: Prefs.ADB_ONLY_KEYS) are neither exported nor imported.
  */
 object Profile {
     /** Defined in Prefs, next to the keys (D-06). */
@@ -26,7 +27,7 @@ object Profile {
             .put("restrictions", m.restrictions().let { r -> JSONArray(RESTRICTION_GROUPS.flatMap { it.second }.filter { r.getBoolean(it.key) }.map { it.key }) })
             .put("camera", runCatching { m.dpm.getCameraDisabled(m.admin) }.getOrDefault(false))
             .put("screenCapture", runCatching { m.dpm.getScreenCaptureDisabled(m.admin) }.getOrDefault(false))
-            // Only YOUR hides/pauses; feature-owned ones (screen time, approval, Chrome-only, blocklist) are rebuilt.
+            // Only YOUR hides/pauses; feature-owned ones (screen time, approval, social media block) are rebuilt.
             .put("hidden", JSONArray(Holds.get(c, Hold.HIDE_MANUAL).toList()))
             .put("suspended", JSONArray(Holds.get(c, Hold.SUSPEND_MANUAL).toList()))
             .put("uninstallBlocked", JSONArray(apps.filter { it != c.packageName && m.isUninstallBlocked(it) }))
@@ -37,7 +38,7 @@ object Profile {
 
     private fun typeOf(v: Any?) = when (v) { is Boolean -> "bool"; is Int -> "int"; is Long -> "long"; else -> "str" }
 
-    /** Applies an exported profile. Blocking (network for Private DNS). Returns a summary. */
+    /** Applies an exported profile. Blocking (checks every package). Returns a summary. */
     fun import(c: Context, json: String): String {
         val root = JSONObject(json)
         if (root.optString("app") != "DeviceGuard MDM") throw IllegalArgumentException("Not a DeviceGuard profile")
@@ -69,10 +70,7 @@ object Profile {
         list("uninstallBlocked").forEach { runCatching { m.setUninstallBlocked(it, true) } }
         runCatching { Device.setUpdateMode(c, d.optInt("systemUpdate", 0)) }
 
-        // Re-apply features from the imported settings.
-        runCatching { SearchBlocker.changed(c) }
-        runCatching { ChromePolicy.apply(c) }
-        Prefs.privateDnsHost(c)?.let { runCatching { PrivateDns.apply(c, it) } }
+        // Re-apply features from the imported settings (the PC-only ones were not touched).
         runCatching { Device.applyWifiAllow(c) }
         GuardService.refresh(c)
         Branding.apply(c)

@@ -17,12 +17,12 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
-/** Play Store control, install policy, and per-app hide / suspend / uninstall-block / kiosk. */
+/** Play Store control, install policy, and per-app hide / suspend / uninstall-block / approval. */
 class AppsActivity : BaseActivity() {
     data class AppItem(val pkg: String, val label: String, val system: Boolean, val info: ApplicationInfo)
 
     /** A row's system state, read off the main thread (P-01) so scrolling makes no system calls. */
-    private data class Status(val hidden: Boolean, val suspended: Boolean, val noUninstall: Boolean, val stopped: Boolean)
+    private data class Status(val hidden: Boolean, val suspended: Boolean, val noUninstall: Boolean)
 
     private lateinit var m: Mdm
     private var all: List<AppItem> = emptyList()
@@ -30,6 +30,8 @@ class AppsActivity : BaseActivity() {
     private var shown: List<AppItem> = emptyList()
     private var showSystem = false
     private var query = ""
+    /** Apps paused by the social media block (from preferences, so rows need no system calls). */
+    private val socialPaused: Set<String> get() = Holds.get(this, Hold.SUSPEND_SOCIAL)
 
     private lateinit var header: LinearLayout
     private lateinit var dyn: LinearLayout
@@ -69,7 +71,7 @@ class AppsActivity : BaseActivity() {
         super.onResume()
         if (isFinishing) return
         renderHeader()
-        // Other screens (Blocked apps, Screen time, Bloatware) may have hidden or paused apps meanwhile.
+        // Other features (social media block, Screen time, Bloatware) may have hidden or paused apps meanwhile.
         if (all.isNotEmpty()) refreshStatus() // the first time, load() reads the status
     }
 
@@ -87,9 +89,9 @@ class AppsActivity : BaseActivity() {
         inBackground({ items.associate { it.pkg to readStatus(it.pkg) } }) { status = it; adapter.notifyDataSetChanged() }
     }
 
-    /** 4 system calls: fine for one app on a tap, never per row while scrolling. */
+    /** 3 system calls: fine for one app on a tap, never per row while scrolling. */
     private fun readStatus(pkg: String) =
-        Status(m.isHidden(pkg), m.isSuspended(pkg), m.isUninstallBlocked(pkg), AppControl.isStopped(this, pkg))
+        Status(m.isHidden(pkg), m.isSuspended(pkg), m.isUninstallBlocked(pkg))
 
     /** After changing one app: re-read only its status and redraw only its row (the list stays where it is). */
     private fun updated(pkg: String) {
@@ -162,7 +164,7 @@ class AppsActivity : BaseActivity() {
                             "Play Store can't be paused",
                             "On this phone the Play Store also checks every app install for Android (package verifier), so Android doesn't allow pausing it.\n\n" +
                                 "Hide it instead? The icon disappears and it can't be opened. App updates also stop while it's hidden.\n\n" +
-                                "To block only certain apps, use Blocked apps on the dashboard.",
+                                "Social media apps are already blocked by the social media block.",
                             "Hide Play Store",
                         ) { act { Holds.set(this, Hold.HIDE_MANUAL, p, true) }; renderHeader(); updated(p) }
                     }
@@ -181,9 +183,8 @@ class AppsActivity : BaseActivity() {
         if (s?.hidden == true) tags += "HIDDEN"
         if (s?.suspended == true) tags += "SUSPENDED"
         if (s?.noUninstall == true) tags += "NO-UNINSTALL"
-        if (a.pkg in Prefs.kioskPkgs(this)) tags += "KIOSK"
-        if (a.pkg in Prefs.noBackgroundPkgs(this)) tags += "NO-BG"
-        if (s?.stopped == true) tags += "STOPPED"
+        if (a.pkg in socialPaused) tags += "SOCIAL-BLOCKED"
+        if (ScreenTime.isLocked(this, a.pkg)) tags += "LIMIT-LOCKED"
         if (Prefs.approvalMode(this) && a.pkg !in Prefs.approved(this)) tags += "UNAPPROVED"
         if (a.system) tags += "system"
         return tags.joinToString(" · ")
@@ -196,13 +197,10 @@ class AppsActivity : BaseActivity() {
             "Suspended (greyed out, can't open)",
             "Block uninstall",
             "Approved (for approved-apps mode)",
-            "Allowed in kiosk mode",
-            "No background running (stopped when the screen turns off)",
         )
         val cur = booleanArrayOf(
             m.isHidden(a.pkg), m.isSuspended(a.pkg), m.isUninstallBlocked(a.pkg),
-            a.pkg in Prefs.approved(this), a.pkg in Prefs.kioskPkgs(this),
-            a.pkg in Prefs.noBackgroundPkgs(this),
+            a.pkg in Prefs.approved(this),
         )
         val next = cur.copyOf()
         val dlg = MaterialAlertDialogBuilder(this).setTitle(a.label)
@@ -217,20 +215,13 @@ class AppsActivity : BaseActivity() {
         dlg.show()
     }
 
-    /** Force stop, plus Uninstall (user apps) or Bloatware (system apps). */
+    /** Permissions, plus Uninstall (user apps) or Bloatware (system apps). */
     private fun actions(a: AppItem) {
-        val items = listOf("Force stop now", "Permissions…", if (a.system) "Open Bloatware" else "Uninstall")
+        val items = listOf("Permissions…", if (a.system) "Open Bloatware" else "Uninstall")
         MaterialAlertDialogBuilder(this).setTitle(a.label)
             .setItems(items.toTypedArray()) { _, i ->
                 when {
-                    i == 1 -> permissions(a)
-                    i == 0 -> {
-                        AppControl.protectedReason(this, a.pkg)?.let { toast(it); return@setItems }
-                        inBackground({ AppControl.forceStop(this, a.pkg) }) { err ->
-                            toast(err ?: "${a.label} stopped")
-                            updated(a.pkg)
-                        }
-                    }
+                    i == 0 -> permissions(a)
                     a.system -> startActivity(android.content.Intent(this, BloatActivity::class.java))
                     else -> confirm("Uninstall ${a.label}?", "The app and its data are removed from the phone.", "Uninstall") { uninstall(a) }
                 }
@@ -276,13 +267,6 @@ class AppsActivity : BaseActivity() {
             }
             if (cur[2] != next[2]) m.setUninstallBlocked(a.pkg, next[2])
             if (cur[3] != next[3]) { if (next[3]) Approval.approve(this, a.pkg) else Approval.unapprove(this, a.pkg) }
-            if (cur[4] != next[4]) {
-                Prefs.updateSet(this, Prefs.K_KIOSK_PKGS) { if (next[4]) it + a.pkg else it - a.pkg }
-            }
-            if (cur[5] != next[5]) {
-                val reason = if (next[5]) AppControl.protectedReason(this, a.pkg) else null
-                if (reason != null) toast(reason) else AppControl.setNoBackground(this, a.pkg, next[5])
-            }
         }
         updated(a.pkg)
     }

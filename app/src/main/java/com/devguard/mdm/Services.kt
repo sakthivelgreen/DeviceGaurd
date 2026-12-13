@@ -11,13 +11,14 @@ import android.os.Build
 import android.os.IBinder
 import java.util.concurrent.Executors
 
-/** Foreground service that watches new installs (blocked apps + approved-apps mode). */
+/**
+ * Foreground service that enforces the policies: social media block and approved-apps mode (new installs),
+ * screen time (every minute), the Private DNS lock and its Wi-Fi fallback, automatic date & time, daily update check.
+ */
 class GuardService : Service() {
     companion object {
-        fun needed(c: Context) = Prefs.approvalMode(c) || Prefs.blockedPkgs(c).isNotEmpty() ||
-            Prefs.getFlag(c, Prefs.CHROME_ONLY) || SmartDns.enabled(c) || SmartDns.fallbackActive(c) ||
-            Prefs.noBackgroundPkgs(c).isNotEmpty() || ScreenTime.needed(c) || Prefs.getFlag(c, Prefs.UPD_AUTO) ||
-            (Prefs.privateDnsHost(c) != null && PrivateDns.canWrite(c)) || SearchBlocker.active(c)
+        fun needed(c: Context) = SocialBlock.active(c) || Prefs.approvalMode(c) || ScreenTime.needed(c) ||
+            Prefs.privateDnsHost(c) != null || SmartDns.fallbackActive(c) || Prefs.getFlag(c, Prefs.UPD_AUTO)
         fun start(c: Context) { c.startForegroundService(Intent(c, GuardService::class.java)) }
         /** Start or stop the watcher depending on current settings. */
         fun refresh(c: Context) {
@@ -30,13 +31,13 @@ class GuardService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             val pkg = i.data?.schemeSpecificPart ?: return
             if (i.action == Intent.ACTION_PACKAGE_CHANGED) return
-            if (Mdm.releasing) return // Release all is unhiding apps: don't re-hide or uninstall them
-            if (AppControl.isIgnored(pkg)) return // unhide after a force stop, not a real install
-            if (Blocklist.onInstalled(c, pkg)) return
-            if (pkg == ChromePolicy.CHROME || ChromePolicy.isBrowser(c, pkg)) runCatching { ChromePolicy.apply(c) } // new browser gets the policy profile
-            if (ChromePolicy.onInstalled(c, pkg)) return
-            if (i.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
-            Approval.onInstalled(c, pkg)
+            if (Mdm.releasing) return // Release all is unhiding apps: don't pause or uninstall them
+            val replacing = i.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            // Uninstalling / pausing are system calls: off the main thread.
+            work.execute {
+                if (runCatching { SocialBlock.onInstalled(c, pkg, replacing) }.getOrDefault(false)) return@execute
+                if (!replacing) runCatching { Approval.onInstalled(c, pkg) }
+            }
         }
     }
 
@@ -51,9 +52,9 @@ class GuardService : Service() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, RECEIVER_EXPORTED) else registerReceiver(receiver, f)
         runCatching { Holds.migrate(this) } // before screen time / approval act on pauses (B-02)
         work.execute { // a crash here used to kill the whole service (uncaught in a raw Thread)
-            runCatching { Blocklist.sweep(this) }
-            runCatching { if (Prefs.getFlag(this, Prefs.CHROME_ONLY)) ChromePolicy.otherBrowsers(this).forEach { ChromePolicy.onInstalled(this, it) } }
+            runCatching { SocialBlock.sweep(this) }
             runCatching { Approval.sweep(this) }
+            runCatching { ScreenTime.evaluate(this) }
         }
 
         // Private DNS lock: revert any edit (vivo Settings ignores the "Lock Private DNS" restriction).
@@ -64,59 +65,49 @@ class GuardService : Service() {
         for (key in listOf(android.provider.Settings.Global.AUTO_TIME, android.provider.Settings.Global.AUTO_TIME_ZONE)) {
             contentResolver.registerContentObserver(android.provider.Settings.Global.getUriFor(key), false, timeObserver)
         }
-        WebFilter.removeLegacyVpn(this) // R-03: clear an always-on VPN left by an older version
-        runCatching { SearchBlocker.removeService(this) } // the accessibility service was removed
-        PrivateDns.enforce(this)
+        // First start of 3.0: the filter is the Private DNS stored on the phone (network check, so on netExec).
+        netExec.execute {
+            runCatching { PrivateDns.ensureDefault(this) }
+            runCatching { if (PrivateDns.enforce(this)) notifyDnsLocked() }
+        }
 
         // Smart DNS: check every network the moment it connects or changes.
         runCatching { connectivity.registerDefaultNetworkCallback(netCallback) }
         runCatching { registerReceiver(wifiReceiver, IntentFilter(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION)) }
 
-        // Background apps: stop listed apps shortly after the screen turns off.
+        // Screen time every minute while awake, on screen on and on clock changes.
         val sf = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_TIME_TICK)        // screen time: every minute while awake
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_DATE_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, sf, RECEIVER_EXPORTED) else registerReceiver(screenReceiver, sf)
-        work.execute { runCatching { ScreenTime.evaluate(this) } }
     }
 
-    /** Separate worker for screen time and updates (netExec is busy with network checks / force stops). */
+    /** Separate worker for installs, screen time and updates (netExec is busy with network checks). */
     private val work = Executors.newSingleThreadExecutor()
 
     // ---- Filter health check (SmartDns.checkNow) ----
     private val DNS_CHECK_MS = 3 * 60_000L
     @Volatile private var lastDnsCheck = 0L
 
-    // ---- Background apps: stop on screen off ----
-    private val stopListedRunnable = Runnable {
-        netExec.execute { runCatching { AppControl.stopListed(this) } }
-    }
-
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            if (i.action != Intent.ACTION_SCREEN_OFF) {
-                // Every minute / screen on / clock change: screen time, plus a daily update check.
-                work.execute {
-                    runCatching { ScreenTime.evaluate(c) }
-                    if (i.action == Intent.ACTION_SCREEN_ON) runCatching { Updater.autoCheck(c) }
-                }
-                // Reconnect check while a Wi-Fi network has the filter on Automatic (every 3 minutes and on screen on).
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (SmartDns.enabled(c) && SmartDns.fallbackActive(c) && SmartDns.onWifi(c) &&
-                    (i.action == Intent.ACTION_SCREEN_ON || now - lastDnsCheck >= DNS_CHECK_MS)
-                ) {
-                    lastDnsCheck = now
-                    netExec.execute { runCatching { SmartDns.checkNow(c) } }
-                }
-                if (i.action == Intent.ACTION_TIME_TICK) return
+            // Every minute / screen on / clock change: screen time, plus a daily update check.
+            work.execute {
+                runCatching { ScreenTime.evaluate(c) }
+                if (i.action == Intent.ACTION_SCREEN_ON) runCatching { Updater.autoCheck(c) }
             }
-            netHandler.removeCallbacks(stopListedRunnable)
-            if (i.action == Intent.ACTION_SCREEN_OFF &&
-                !Prefs.getFlag(c, Prefs.BG_SCREEN_OFF_OFF) &&
-                Prefs.noBackgroundPkgs(c).isNotEmpty()
-            ) netHandler.postDelayed(stopListedRunnable, 10_000) // screen back on within 10 s cancels it
+            // Private DNS lock without the WRITE_SECURE_SETTINGS grant: a refused put-back is retried here.
+            netExec.execute { runCatching { if (PrivateDns.enforce(c)) notifyDnsLocked() } }
+            // Reconnect check while a Wi-Fi network has the filter on Automatic (every 3 minutes and on screen on).
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (SmartDns.enabled(c) && SmartDns.fallbackActive(c) && SmartDns.onWifi(c) &&
+                (i.action == Intent.ACTION_SCREEN_ON || now - lastDnsCheck >= DNS_CHECK_MS)
+            ) {
+                lastDnsCheck = now
+                netExec.execute { runCatching { SmartDns.checkNow(c) } }
+            }
         }
     }
 
@@ -128,7 +119,12 @@ class GuardService : Service() {
 
     private fun scheduleCheck(n: android.net.Network, delayMs: Long, force: Boolean = false) {
         pendingCheck?.let { netHandler.removeCallbacks(it) }
-        val r = Runnable { netExec.execute { runCatching { SmartDns.check(this, n, force) } } }
+        val r = Runnable {
+            netExec.execute {
+                runCatching { SmartDns.check(this, n, force) }
+                runCatching { if (PrivateDns.enforce(this)) notifyDnsLocked() } // a put-back refused while offline
+            }
+        }
         pendingCheck = r
         netHandler.postDelayed(r, delayMs)
     }
@@ -158,7 +154,8 @@ class GuardService : Service() {
 
     private val dnsObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
-            if (PrivateDns.enforce(this@GuardService)) notifyDnsLocked()
+            // Off the main thread: without the ADB grant the put-back uses the Device Owner method, which checks the network.
+            netExec.execute { runCatching { if (PrivateDns.enforce(this@GuardService)) notifyDnsLocked() } }
         }
     }
 
@@ -178,7 +175,8 @@ class GuardService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!needed(this)) { stopSelf(); return START_NOT_STICKY }
-        PrivateDns.enforce(this)
+        netExec.execute { runCatching { PrivateDns.enforce(this) } }
+        work.execute { runCatching { SocialBlock.sweep(this) } } // e.g. after a change from the PC
         connectivity.activeNetwork?.let { scheduleCheck(it, 300) }
         return START_STICKY
     }
@@ -190,7 +188,7 @@ class GuardService : Service() {
         runCatching { connectivity.unregisterNetworkCallback(netCallback) }
         runCatching { unregisterReceiver(wifiReceiver) }
         runCatching { unregisterReceiver(screenReceiver) }
-        netHandler.removeCallbacks(stopListedRunnable)
+        pendingCheck?.let { netHandler.removeCallbacks(it) }
         netExec.shutdownNow()
         work.shutdownNow()
         super.onDestroy()

@@ -55,30 +55,9 @@
         <activity android:name=".RestrictionsActivity" android:exported="false" />
         <activity android:name=".AboutActivity" android:exported="false" />
         <activity android:name=".BloatActivity" android:exported="false" />
-        <activity android:name=".BackgroundActivity" android:exported="false" />
         <activity android:name=".ScreenTimeActivity" android:exported="false" />
         <activity android:name=".SettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".BlockListActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-
-        <activity
-            android:name=".KioskActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTask"
-            android:lockTaskMode="if_whitelisted" />
-
-        <!-- Enabled only while kiosk mode is on; set as the persistent home screen. -->
-        <activity-alias
-            android:name=".KioskHome"
-            android:enabled="false"
-            android:exported="true"
-            android:targetActivity=".KioskActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity-alias>
+        <activity android:name=".SocialActivity" android:exported="false" />
 
         <receiver
             android:name=".AdminReceiver"
@@ -102,6 +81,28 @@
             </intent-filter>
         </receiver>
 
+        <!-- PC-only controls (social media block, Snapchat limit, Private DNS, release). Protected by DUMP like the
+             PIN reset: only the ADB shell/system can send them. Commands: README §0 J. -->
+        <receiver
+            android:name=".AdbReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.devguard.mdm.STATUS" />
+                <action android:name="com.devguard.mdm.SOCIAL_BLOCK_ON" />
+                <action android:name="com.devguard.mdm.SOCIAL_BLOCK_OFF" />
+                <action android:name="com.devguard.mdm.SOCIAL_ALLOW" />
+                <action android:name="com.devguard.mdm.SOCIAL_BLOCK" />
+                <action android:name="com.devguard.mdm.SNAPCHAT_LIMIT_ON" />
+                <action android:name="com.devguard.mdm.SNAPCHAT_LIMIT_OFF" />
+                <action android:name="com.devguard.mdm.DNS_SET" />
+                <action android:name="com.devguard.mdm.DNS_OFF" />
+                <action android:name="com.devguard.mdm.DNS_FALLBACK_ON" />
+                <action android:name="com.devguard.mdm.DNS_FALLBACK_OFF" />
+                <action android:name="com.devguard.mdm.RELEASE" />
+            </intent-filter>
+        </receiver>
+
         <!-- Results of silent uninstalls and app updates (PackageInstaller status); reached only via our PendingIntent. -->
         <receiver android:name=".InstallResultReceiver" android:exported="false" />
 
@@ -118,7 +119,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Device policy enforcement: pausing newly installed apps until an administrator approves them" />
+                android:value="Device policy enforcement: blocking social media installs, screen-time limits and the Private DNS lock" />
         </service>
     </application>
 </manifest>

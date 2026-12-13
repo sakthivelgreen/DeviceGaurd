@@ -14,6 +14,8 @@ import android.os.UserManager
 class AdminReceiver : DeviceAdminReceiver() {
     override fun onEnabled(context: Context, intent: Intent) {
         Mdm(context).ensureBaseline()
+        // The social media block, Snapchat limit and Private DNS default start right away (not only when the app is opened).
+        runCatching { GuardService.refresh(context) }
     }
 
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence =
@@ -27,14 +29,15 @@ val RESTRICTION_GROUPS: List<Pair<String, List<Restriction>>> = listOf(
         Restriction(UserManager.DISALLOW_FACTORY_RESET, "Block factory reset", "Reset from Settings is disabled"),
         Restriction(UserManager.DISALLOW_SAFE_BOOT, "Block safe mode", "Stops booting into safe mode to get around controls"),
         Restriction(UserManager.DISALLOW_ADD_USER, "Block adding users / guest"),
-        Restriction("no_add_private_profile", "Block Private Space", "Private Space breaks the website filter (unaffiliated user)"),
-        Restriction("no_add_clone_profile", "Block App Clone", "App Clone breaks the website filter (unaffiliated user)"),
+        Restriction("no_add_private_profile", "Block Private Space", "Private Space breaks the Private DNS filter (unaffiliated user)"),
+        Restriction("no_add_clone_profile", "Block App Clone", "App Clone breaks the Private DNS filter (unaffiliated user)"),
         Restriction(UserManager.DISALLOW_ADD_MANAGED_PROFILE, "Block work profile"),
         Restriction(UserManager.DISALLOW_MODIFY_ACCOUNTS, "Block adding or removing accounts", "Sign in to your Google account BEFORE turning this on"),
         Restriction(UserManager.DISALLOW_APPS_CONTROL, "Block app settings changes", "Users can't clear data, force stop or disable apps"),
         Restriction(
             UserManager.DISALLOW_DEBUGGING_FEATURES, "Block Developer options & USB debugging",
-            "You will lose ADB access to this phone. Only this admin panel can undo it.", danger = true,
+            "You will lose ADB access, so the social media block, Snapchat limit and Private DNS can't be changed until " +
+                "this is turned off again here.", danger = true,
         ),
     ),
     "Apps" to listOf(
@@ -47,8 +50,8 @@ val RESTRICTION_GROUPS: List<Pair<String, List<Restriction>>> = listOf(
         Restriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, "Lock mobile network settings"),
         Restriction(UserManager.DISALLOW_CONFIG_TETHERING, "Block hotspot & tethering"),
         Restriction(UserManager.DISALLOW_CONFIG_BLUETOOTH, "Lock Bluetooth settings"),
-        Restriction(UserManager.DISALLOW_CONFIG_VPN, "Lock VPN settings", "Recommended: stops VPN apps from getting around the website filter"),
-        Restriction(UserManager.DISALLOW_CONFIG_PRIVATE_DNS, "Lock Private DNS", "Recommended with website blocking"),
+        Restriction(UserManager.DISALLOW_CONFIG_VPN, "Lock VPN settings", "Recommended: stops VPN apps from getting around the Private DNS filter"),
+        // "Lock Private DNS" isn't listed: it follows the filter set from the PC (on while a filter is set).
     ),
     "Device" to listOf(
         Restriction(UserManager.DISALLOW_USB_FILE_TRANSFER, "Block USB file transfer"),
@@ -99,11 +102,8 @@ class Mdm(private val c: Context) {
         Branding.apply(c) // organization name + lock screen / support messages
         runCatching { Holds.migrate(c) } // one-time: record existing manual pauses/hides (B-02)
         runCatching { Secrets.migrate(c) } // encrypt secrets stored in plain text by older versions (S-03)
-        runCatching { WebFilter.removeLegacyVpn(c) } // the VPN filter was removed (R-03)
-        runCatching { WebFilter.removeNextDns(c) } // NextDNS support was removed
-        runCatching { SearchBlocker.removeService(c) } // the accessibility service was removed (payment apps refused it)
-        runCatching { SearchBlocker.applyUserControl(c) } // DeviceGuard can't be force-stopped while sites / keywords exist
-        runCatching { ChromePolicy.apply(c) } // Chrome profile re-written from settings (self-repairing; drops stale rules)
+        runCatching { Legacy.cleanup(c) } // undo what removed features left (Chrome rules, kiosk, hidden apps, VPN…)
+        runCatching { setSelfProtected(true) } // DeviceGuard can't be force-stopped or have its data cleared
         runCatching { Updater.removeLegacyToken(c) } // public repo: no GitHub token needed
         if (Build.VERSION.SDK_INT >= 33) runCatching {
             dpm.setPermissionGrantState(
@@ -114,18 +114,26 @@ class Mdm(private val c: Context) {
     }
 
     /**
+     * The enforcement service must keep running (social media block, Snapchat limit, DNS lock), so Settings can't
+     * force-stop DeviceGuard or clear its data (that would also remove the PIN). Device Owner API, Android 11+.
+     */
+    fun setSelfProtected(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 30) return
+        dpm.setUserControlDisabledPackages(admin, if (on) listOf(pkg) else emptyList())
+    }
+
+    /**
      * Undo every policy and give up device ownership. Slow (checks all ~400 packages), so it runs on a
-     * background thread (P-01); call [Kiosk.stop] on the main thread first (Android needs that for lock task).
+     * background thread (P-01). Since 3.0 it is started from the PC only (AdbReceiver: RELEASE).
      * While it runs, [releasing] stops other features from hiding or pausing apps again.
      */
     fun releaseAll() {
         releasing = true
         try {
-            WebFilter.removeLegacyVpn(c)
             Approval.disable(c)
-            ChromePolicy.clear(c)
-            runCatching { SearchBlocker.clearAll(c) } // force-stop protection off while still Device Owner
+            runCatching { setSelfProtected(false) } // force-stop protection off while still Device Owner
             runCatching { PrivateDns.apply(c, null) }
+            runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS) }
             RESTRICTION_GROUPS.flatMap { it.second }.forEach { r -> runCatching { dpm.clearUserRestriction(admin, r.key) } }
             runCatching { dpm.setCameraDisabled(admin, false) }
             runCatching { dpm.setScreenCaptureDisabled(admin, false) }
@@ -138,8 +146,9 @@ class Mdm(private val c: Context) {
             runCatching { dpm.setUninstallBlocked(admin, pkg, false) }
             @Suppress("DEPRECATION")
             dpm.clearDeviceOwnerApp(pkg)
+            runCatching { GuardService.refresh(c) } // not Device Owner any more: the service stops
         } catch (e: Exception) {
-            releasing = false // still Device Owner: features work again; tap Release again to retry
+            releasing = false // still Device Owner: features work again; send RELEASE again to retry
             throw e
         }
     }
@@ -147,7 +156,7 @@ class Mdm(private val c: Context) {
     companion object {
         const val PLAY_STORE = "com.android.vending"
 
-        /** True while (and after) Danger zone → Release runs: nothing may hide or pause apps again. */
+        /** True while (and after) Release all (PC: RELEASE) runs: nothing may hide or pause apps again. */
         @Volatile var releasing = false
             private set
     }

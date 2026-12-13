@@ -54,5 +54,5 @@ object Approval {
     }
 
     private fun notifyPaused(c: Context, pkg: String) =
-        Notify.post(c, Channel.APPROVALS, pkg.hashCode(), "${Blocklist.label(c, pkg)} is paused", "New apps need administrator approval.")
+        Notify.post(c, Channel.APPROVALS, pkg.hashCode(), "${Apps.label(c, pkg)} is paused", "New apps need administrator approval.")
 }

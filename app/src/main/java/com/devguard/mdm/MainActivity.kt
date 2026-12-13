@@ -109,14 +109,9 @@ class MainActivity : AppCompatActivity() {
         // About 4 quick system reads; everything else here comes from preferences.
         val owner = m.isOwner
         val activeRestrictions = m.activeRestrictionCount()
-        val dnsOn = PrivateDns.currentHost(this) != null
-        // "On" only when a DNS-level filter protects all browsers/apps (Chrome rules alone don't count).
-        val webOn = WebFilter.anyFilterActive(this) || dnsOn
-        val playState = when {
-            m.isHidden(Mdm.PLAY_STORE) -> "Hidden"
-            m.isSuspended(Mdm.PLAY_STORE) -> "Suspended"
-            else -> "Allowed"
-        }
+        val dnsHost = Prefs.privateDnsHost(this) // set from the PC
+        val socialOn = SocialBlock.enabled(this)
+        val snapOn = ScreenTime.snapLocked(this)
 
         scrollPage("DeviceGuard", subtitle = "MDM · by ${getString(R.string.author)}") {
             statusCard(
@@ -124,10 +119,10 @@ class MainActivity : AppCompatActivity() {
                 headline = if (owner) "Device protected" else "Setup needed",
                 detail = if (owner) "Device Owner · full control active" else "Not Device Owner: controls are disabled",
                 pills = listOf(
-                    "Web ${if (webOn) "ON" else "off"}",
-                    "Approval ${if (Prefs.approvalMode(context)) "ON" else "off"}",
+                    "Social block ${if (socialOn) "ON" else "off"}",
+                    "Snapchat ${if (snapOn) "${ScreenTime.snapMinutes(context)} min" else "no limit"}",
+                    "DNS ${if (dnsHost != null) "ON" else "off"}",
                     "$activeRestrictions restrictions",
-                    "Play Store: $playState",
                 ),
             )
             if (!Prefs.hasRecovery(context)) card {
@@ -146,31 +141,21 @@ class MainActivity : AppCompatActivity() {
                 Tile("Apps", R.drawable.ic_apps, Palette.BLUE, if (Prefs.approvalMode(context)) "Approval on" else "Control apps") {
                     open(AppsActivity::class.java)
                 },
-                Tile("Websites", R.drawable.ic_web, if (webOn) Palette.GREEN else Palette.RED, if (webOn) "Filtering" else "⚠ No filter") {
+                Tile("Social apps", R.drawable.ic_lock, if (socialOn) Palette.GREEN else Palette.RED, if (socialOn) "🔒 Blocked" else "⚠ Block off") {
+                    open(SocialActivity::class.java)
+                },
+                Tile("Websites", R.drawable.ic_web, if (dnsHost != null) Palette.GREEN else Palette.RED, if (dnsHost != null) "🔒 Private DNS" else "⚠ No filter") {
                     open(WebActivity::class.java)
                 },
                 Tile("Screen time", R.drawable.ic_kiosk, Palette.INDIGO,
-                    "${ScreenTime.limits(context).size} limits · ${ScreenTime.schedules(context).count { it.enabled }} sched") {
+                    if (snapOn) "🔒 Snapchat ${ScreenTime.snapMinutes(context)} min" else "${ScreenTime.limits(context).size} limits") {
                     open(ScreenTimeActivity::class.java)
                 },
                 Tile("Restrictions", R.drawable.ic_tune, Palette.PURPLE, "$activeRestrictions active") {
                     open(RestrictionsActivity::class.java)
                 },
-                Tile("Background", R.drawable.ic_restart, Palette.TEAL, "${Prefs.noBackgroundPkgs(context).size} apps") {
-                    open(BackgroundActivity::class.java)
-                },
-                Tile("Blocked apps", R.drawable.ic_lock, Palette.RED, "${Prefs.blockedPkgs(context).size} blocked") {
-                    open(BlockListActivity::class.java)
-                },
                 Tile("Bloatware", R.drawable.ic_delete, Palette.PINK, "Clean up") {
                     open(BloatActivity::class.java)
-                },
-                Tile("Kiosk", R.drawable.ic_kiosk, Palette.ORANGE, "${Prefs.kioskPkgs(context).size} apps") {
-                    confirm(
-                        "Start kiosk mode?",
-                        "The phone will be locked to the apps marked “Allowed in kiosk”. To exit, long-press the kiosk title and enter the PIN.",
-                        "Start",
-                    ) { Kiosk.start(this@MainActivity)?.let { toast(it) } }
                 },
                 Tile("Settings", R.drawable.ic_key, Palette.SLATE, if (Totp.enabled(context)) "2FA on" else "PIN, backup") {
                     open(SettingsActivity::class.java)
@@ -197,35 +182,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun dangerZone(m: Mdm) {
         MaterialAlertDialogBuilder(this).setTitle("Danger zone")
-            .setItems(arrayOf("Remove Device Owner (release all controls)", "Factory reset this phone")) { _, i ->
-                dangerAction(m, i)
+            .setItems(arrayOf("Remove Device Owner (from the PC)", "Factory reset this phone")) { _, i ->
+                if (i == 0) releaseHelp() else wipe(m)
             }.show()
     }
 
-    private fun dangerAction(m: Mdm, i: Int) {
-        if (i == 0) {
-            if (!m.isOwner) { toast("Not Device Owner"); return }
-            confirm(
-                "Release all controls?",
-                "All restrictions, hidden/paused apps, website blocking and kiosk mode are removed, " +
-                    "and this app stops being Device Owner. You'd need to factory reset to make it owner again.",
-                "Release",
-            ) { release(m) }
-        } else wipe(m)
-    }
-
-    /** Release all runs in the background (P-01): it checks every package and would freeze the screen for seconds. */
-    private fun release(m: Mdm) {
-        act { Kiosk.stop(this) } // lock task can only be ended from the main thread
-        val wait = MaterialAlertDialogBuilder(this).setTitle("Releasing all controls…")
-            .setMessage("Undoing every policy and checking all apps. This can take a few seconds. Don't close DeviceGuard.")
-            .setCancelable(false).show()
-        inBackground({ runCatching { m.releaseAll() } }) { r ->
-            wait.dismiss()
-            r.onSuccess { toast("Device Owner removed") }
-                .onFailure { toast("Release stopped: ${it.message ?: it.javaClass.simpleName}. Tap Release again.") }
-            render()
-        }
+    /**
+     * Since 3.0, releasing every control is PC-only like the social media block, Snapchat limit and Private DNS
+     * (otherwise the PIN alone would undo all of them).
+     */
+    private fun releaseHelp() {
+        val col = column()
+        col.text("Removing Device Owner releases every control (social media block, Snapchat limit, Private DNS, restrictions, paused apps). " +
+            "It can only be done from the PC. Connect the phone (USB debugging on) and run:", 14f)
+        col.commandRow("Release everything and remove Device Owner:", AdbReceiver.command(AdbReceiver.RELEASE))
+        col.text("Making it Device Owner again later needs a phone with no accounts (README §6).", 12f).alpha = 0.6f
+        MaterialAlertDialogBuilder(this).setTitle("Remove Device Owner").setView(android.widget.ScrollView(this).apply { addView(col) })
+            .setPositiveButton("OK", null).show()
     }
 
     private fun wipe(m: Mdm) {

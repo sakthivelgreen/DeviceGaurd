@@ -21,7 +21,7 @@ class LogicTest {
     }
 
     private fun schedule(days: Int, start: Int, end: Int, enabled: Boolean = true) =
-        ScreenTime.Schedule("id", "Test", days, start, end, emptySet(), emptySet(), enabled)
+        ScreenTime.Schedule("id", "Test", days, start, end, emptySet(), enabled)
 
     private val MON = 1
     private val TUE = 2
@@ -87,35 +87,65 @@ class LogicTest {
         assertTrue(s.all { it in "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" })
     }
 
-    // ---------- Blocklist.parse ----------
+    // ---------- SocialBlock (package input from the PC, block list) ----------
 
-    @Test fun blocklistParsesPackageNamesAndPlayLinks() {
-        assertEquals("com.example.app", Blocklist.parse("com.example.app"))
-        assertEquals("com.example.app", Blocklist.parse("  com.example.app  "))
-        assertEquals("com.zhiliaoapp.musically", Blocklist.parse("https://play.google.com/store/apps/details?id=com.zhiliaoapp.musically&hl=en"))
-        assertEquals("com.whatsapp", Blocklist.parse("https://play.google.com/store/apps/details?hl=en&id=com.whatsapp"))
+    @Test fun socialParsesPackageNamesAndPlayLinks() {
+        assertEquals("com.example.app", SocialBlock.parse("com.example.app"))
+        assertEquals("com.example.app", SocialBlock.parse("  com.example.app  "))
+        assertEquals("com.zhiliaoapp.musically", SocialBlock.parse("https://play.google.com/store/apps/details?id=com.zhiliaoapp.musically&hl=en"))
+        assertEquals("com.whatsapp", SocialBlock.parse("https://play.google.com/store/apps/details?hl=en&id=com.whatsapp"))
     }
 
-    @Test fun blocklistRejectsNonPackages() {
-        assertNull(Blocklist.parse("whatsapp"))
-        assertNull(Blocklist.parse("https://example.com/page"))
-        assertNull(Blocklist.parse("1com.bad.start"))
-        assertNull(Blocklist.parse(""))
+    @Test fun socialRejectsNonPackages() {
+        assertNull(SocialBlock.parse("whatsapp"))
+        assertNull(SocialBlock.parse("https://example.com/page"))
+        assertNull(SocialBlock.parse("1com.bad.start"))
+        assertNull(SocialBlock.parse(""))
     }
 
-    // ---------- WebFilter.normalize ----------
-
-    @Test fun normalizeKeepsOnlyTheDomain() {
-        assertEquals("example.com", WebFilter.normalize("https://www.Example.com/path?q=1"))
-        assertEquals("example.com", WebFilter.normalize("http://example.com:8080"))
-        assertEquals("m.youtube.com", WebFilter.normalize("m.youtube.com."))
-        assertEquals("sub.domain.co.in", WebFilter.normalize("  SUB.domain.co.in  "))
+    @Test fun whatsAppAndSnapchatAreNeverOnTheBuiltInList() {
+        assertFalse(SocialBlock.WHATSAPP in SocialBlock.APPS)
+        assertFalse(SocialBlock.SNAPCHAT in SocialBlock.APPS)
+        assertTrue("com.instagram.android" in SocialBlock.APPS)
     }
 
-    @Test fun normalizeRejectsNonDomains() {
-        assertNull(WebFilter.normalize("localhost"))
-        assertNull(WebFilter.normalize("not a site"))
-        assertNull(WebFilter.normalize(""))
+    @Test fun blockedSetHonoursPcAllowAndExtraBlocks() {
+        val builtIn = setOf("com.instagram.android", "org.telegram.messenger")
+        val self = "com.devguard.mdm"
+        // Default: the built-in list.
+        assertEquals(builtIn, SocialBlock.blockedSet(builtIn, emptySet(), emptySet(), self))
+        // Allowed from the PC: unblocked.
+        assertEquals(setOf("com.instagram.android"), SocialBlock.blockedSet(builtIn, emptySet(), setOf("org.telegram.messenger"), self))
+        // Blocked from the PC (an app not on the list, e.g. Snapchat): added.
+        assertTrue(SocialBlock.SNAPCHAT in SocialBlock.blockedSet(builtIn, setOf(SocialBlock.SNAPCHAT), emptySet(), self))
+        // DeviceGuard never blocks itself.
+        assertFalse(self in SocialBlock.blockedSet(builtIn, setOf(self), emptySet(), self))
+    }
+
+    // ---------- ScreenTime: locked Snapchat limit ----------
+
+    @Test fun lockedSnapchatLimitOverridesAnAppLimit() {
+        val user = mapOf(SocialBlock.SNAPCHAT to 60, "com.example.game" to 30)
+        assertEquals(10, ScreenTime.effective(user, snapLocked = true, snapMin = 10)[SocialBlock.SNAPCHAT])
+        assertEquals(30, ScreenTime.effective(user, snapLocked = true, snapMin = 10)["com.example.game"])
+        assertEquals(60, ScreenTime.effective(user, snapLocked = false, snapMin = 10)[SocialBlock.SNAPCHAT])
+        assertEquals(10, ScreenTime.effective(emptyMap(), snapLocked = true, snapMin = 10)[SocialBlock.SNAPCHAT])
+        assertNull(ScreenTime.effective(emptyMap(), snapLocked = false, snapMin = 10)[SocialBlock.SNAPCHAT])
+    }
+
+    // ---------- PrivateDns.normalizeHost ----------
+
+    @Test fun normalizeHostKeepsOnlyTheHostName() {
+        assertEquals("family.adguard-dns.com", PrivateDns.normalizeHost("  Family.AdGuard-DNS.com  "))
+        assertEquals("dns.example.com", PrivateDns.normalizeHost("tls://dns.example.com:853"))
+        assertEquals("dns.example.com", PrivateDns.normalizeHost("https://dns.example.com/dns-query"))
+        assertEquals("one.one.one.one", PrivateDns.normalizeHost("one.one.one.one."))
+    }
+
+    @Test fun normalizeHostRejectsNonHosts() {
+        assertNull(PrivateDns.normalizeHost("localhost"))
+        assertNull(PrivateDns.normalizeHost("not a host"))
+        assertNull(PrivateDns.normalizeHost(""))
     }
 
     // ---------- Prefs.pinProblem ----------

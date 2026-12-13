@@ -25,14 +25,14 @@ class AboutActivity : BaseActivity() {
             }
             card("What it does") {
                 text(
-                    "• Play Store control: allow, suspend or hide\n" +
-                        "• Approved-apps mode: new installs stay paused until approved\n" +
-                        "• Hide, suspend, block uninstall or remove any app\n" +
+                    "• Social media block: every social app except WhatsApp and Snapchat (PC-locked)\n" +
+                        "• Snapchat daily limit, 10 minutes by default (PC-locked)\n" +
+                        "• Website filter: Private DNS, locked (PC-locked)\n" +
+                        "• Screen time: daily limits, schedules, usage\n" +
+                        "• Play Store control, approved-apps mode, hide / suspend / remove any app\n" +
                         "• Bloatware cleanup with Safe / Caution / Keep ratings\n" +
-                        "• Website blocking: Private DNS family filter, Chrome rules\n" +
                         "• 20+ device restrictions (factory reset, safe mode, USB, Wi-Fi…)\n" +
-                        "• Kiosk mode: lock the phone to chosen apps\n" +
-                        "• Everything is managed on the phone, protected by a PIN",
+                        "• Protected by a PIN; the locked policies change only over ADB",
                     14f,
                 )
             }

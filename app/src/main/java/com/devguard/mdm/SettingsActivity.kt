@@ -32,13 +32,11 @@ class SettingsActivity : BaseActivity() {
         if (uri != null) {
             val text = runCatching { contentResolver.openInputStream(uri)?.bufferedReader()?.readText() }.getOrNull()
             if (text == null) { toast("Couldn't read the file"); return@registerForActivityResult }
-            // S-02: a profile can turn the filter guard off and replace the website filters, so importing
-            // goes through the filter guard (when it's on), like any other way of weakening the filters.
-            Guard.require(this, "import a profile (it can change or turn off your website filters)") {
-                confirm("Import this profile?", "Its restrictions, filters, lists and schedules replace the current ones. Your PIN stays the same.", "Import") {
-                    toast("Importing…")
-                    inBackground({ Profile.import(this, text) }) { msg -> toast(msg); render() }
-                }
+            // The PC-only settings (social media block, Snapchat limit, Private DNS) are never in a profile (Prefs.ADB_ONLY_KEYS).
+            confirm("Import this profile?", "Its restrictions, lists and schedules replace the current ones. Your PIN, the social media block, " +
+                "the Snapchat limit and Private DNS stay as they are (only the PC changes them).", "Import") {
+                toast("Importing…")
+                inBackground({ Profile.import(this, text) }) { msg -> toast(msg); render() }
             }
         }
     }
@@ -98,8 +96,9 @@ class SettingsActivity : BaseActivity() {
             }
 
             card("Backup & restore profile") {
-                text("Save every setting (restrictions, filters, blocked apps and sites, screen time, background list) to a file, " +
-                    "e.g. to restore after a factory reset. The PIN and secrets are not included.", 13f).alpha = 0.8f
+                text("Save your settings (restrictions, hidden/paused apps, screen-time limits and schedules, branding) to a file, " +
+                    "e.g. to restore after a factory reset. The PIN, secrets and the PC-only settings (social media block, " +
+                    "Snapchat limit, Private DNS) are not included.", 13f).alpha = 0.8f
                 button("Export profile…") {
                     exportLauncher.launch("deviceguard-profile-" + SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()) + ".json")
                 }.isEnabled = owner

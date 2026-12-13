@@ -9,7 +9,7 @@ class RestrictionsActivity : BaseActivity() {
         if (!isFinishing) render()
     }
 
-    /** Applies a switch change and redraws. (The filter guard is only for website filters, not restrictions.) */
+    /** Applies a switch change and redraws. */
     private fun change(apply: () -> Unit): Boolean {
         act(apply); render(); return true
     }

@@ -58,12 +58,20 @@ object Prefs {
      * another phone. Profile.export also skips any encrypted value ("enc1:"), as a safety net for secrets added later.
      */
     val NOT_EXPORTED: Set<String> by lazy {
-        credKeys(PIN).toSet() + credKeys(REC) + Secrets.KEYS + NEXTDNS_ID + "policyBrowsers" + TOTP_LAST_STEP + Session.STATE_KEYS +
+        credKeys(PIN).toSet() + credKeys(REC) + Secrets.KEYS + NEXTDNS_ID + TOTP_LAST_STEP + Session.STATE_KEYS +
             // runtime / device state
-            setOf(GUARD_WAIT_START, GUARD_WAIT_WHAT, BG_LAST_RUN, BG_LAST_COUNT, DNS_FALLBACK, UPD_LAST, K_DNS_BLOCKED_NETS,
-                ST_TEMP_ALLOW, K_KIOSK_ON, Holds.MIGRATED) +
+            setOf(DNS_FALLBACK, UPD_LAST, K_DNS_BLOCKED_NETS, ST_TEMP_ALLOW, Holds.MIGRATED) +
             // feature-owned lists, rebuilt by their feature (your own hides/pauses go in device.hidden/suspended)
-            K_ST_SITES + Hold.values().map { it.key }
+            Hold.values().map { it.key } +
+            // PC-only settings (3.0): only ADB may change them, so a profile can't carry them in either direction
+            ADB_ONLY_KEYS +
+            // settings of features removed in 3.0, so an old profile can't bring them back
+            Legacy.KEYS
+    }
+
+    /** Settings that only the PC can change (AdbReceiver): social media block, Snapchat limit, Private DNS. */
+    val ADB_ONLY_KEYS: Set<String> by lazy {
+        SocialBlock.KEYS + ScreenTime.SNAP_KEYS + setOf(K_PRIVATE_DNS_HOST, SMART_DNS_OFF, PrivateDns.SEEDED, PrivateDns.LAST_FAMILY)
     }
 
     /** Stores a salted PBKDF2 hash of [secret] under "<name>Salt" / "<name>Hash" / "<name>Algo". */
@@ -119,22 +127,10 @@ object Prefs {
     }
 
     // Keys of the string sets changed with updateSet.
-    const val K_DOMAINS = "domains"
-    const val K_SEARCH_KEYWORDS = "searchKeywords" // SearchBlocker (normalized; trailing * = word start)
     const val K_WIFI_ALLOW = "wifiAllow"
-    const val K_NO_BG = "noBackgroundPkgs"
     const val K_DNS_BLOCKED_NETS = "dnsBlockedNets"
     const val K_APPROVED = "approved"
-    const val K_BLOCKED_PKGS = "blockedPkgs"
-    const val K_KIOSK_PKGS = "kioskPkgs"
 
-    // ---- Website blocking ----
-    fun domains(c: Context) = set(c, K_DOMAINS)
-    /** Settings of the removed VPN filter (R-03), deleted on update by [removeLegacyVpnKeys]. */
-    private val LEGACY_VPN_KEYS = listOf("webBlock", "familyDns")
-    fun removeLegacyVpnKeys(c: Context) {
-        if (LEGACY_VPN_KEYS.any { p(c).contains(it) }) p(c).edit().apply { LEGACY_VPN_KEYS.forEach { remove(it) } }.commit()
-    }
     // ---- Generic string / JSON helpers ----
     fun getStr(c: Context, k: String): String? = p(c).getString(k, null)
     fun setStr(c: Context, k: String, v: String?) = p(c).edit().putString(k, v).commit()
@@ -162,9 +158,6 @@ object Prefs {
     const val ST_SCHEDULES = "stSchedules"   // JSON [schedule]
     const val ST_TEMP_ALLOW = "stTempAllow"  // JSON {pkg: untilMillis}
     fun stSuspended(c: Context) = Holds.get(c, Hold.SUSPEND_SCREEN_TIME) // changed only through Holds
-    const val K_ST_SITES = "stSites"
-    fun stSites(c: Context) = set(c, K_ST_SITES)
-    fun setStSites(c: Context, v: Set<String>) = putSet(c, K_ST_SITES, v)
 
     // ---- Two-factor (TOTP) ----
     const val TOTP_SECRET = "totpSecret"
@@ -178,21 +171,11 @@ object Prefs {
     const val UPD_TOKEN = "updToken"
     const val UPD_AUTO = "updAuto"
     const val UPD_LAST = "updLast"
-    // Removed NextDNS support: kept only so old values are deleted (WebFilter.removeNextDns) and never exported.
+    // Removed NextDNS support: kept only so old values are deleted (Legacy.cleanup) and never exported.
     const val NEXTDNS_KEY = "nextdnsKey"
     const val NEXTDNS_ID = "nextdnsId"
 
-    // ---- Background apps ----
-    const val BG_SCREEN_OFF_OFF = "bgScreenOffOff" // default ON (flag is "off")
-    const val BG_LAST_RUN = "bgLastRun"
-    const val BG_LAST_COUNT = "bgLastCount"
-    fun noBackgroundPkgs(c: Context) = set(c, K_NO_BG)
-
-    // ---- Filter guard (self-control lock) ----
-    const val GUARD_ON = "guardOn"
-    const val GUARD_DELAY = "guardDelayMin"
-    const val GUARD_WAIT_START = "guardWaitStart"
-    const val GUARD_WAIT_WHAT = "guardWaitWhat"   // the action the pending wait belongs to (B-03)
+    // ---- Generic number helpers ----
     fun getInt(c: Context, k: String, def: Int) = p(c).getInt(k, def)
     fun setInt(c: Context, k: String, v: Int) = p(c).edit().putInt(k, v).commit()
     fun getLong(c: Context, k: String) = p(c).getLong(k, 0L)
@@ -203,19 +186,12 @@ object Prefs {
     const val DNS_FALLBACK = "dnsFallback"       // true while Private DNS is on Automatic because this network blocks the filter
     fun dnsBlockedNets(c: Context) = set(c, K_DNS_BLOCKED_NETS)
 
-    /** Private DNS host chosen in the app (enforced/auto-reverted by GuardService), or null. */
+    /** Private DNS host set from the PC (enforced/auto-reverted by GuardService), or null = filter off. */
     const val K_PRIVATE_DNS_HOST = "privateDnsHost"
     fun privateDnsHost(c: Context): String? = p(c).getString(K_PRIVATE_DNS_HOST, null)
     fun setPrivateDnsHost(c: Context, v: String?) = p(c).edit().putString(K_PRIVATE_DNS_HOST, v).commit()
 
-    // ---- Chrome policies ----
-    const val CHROME_ON = "chromeOn"
-    const val CHROME_SAFESITES = "chromeSafeSites"
-    const val CHROME_SAFESEARCH = "chromeSafeSearch"
-    const val CHROME_YOUTUBE = "chromeYoutube"
-    const val CHROME_NO_INCOGNITO = "chromeNoIncognito"
-    const val CHROME_ONLY = "chromeOnly"
-    fun hiddenBrowsers(c: Context) = Holds.get(c, Hold.HIDE_CHROME_ONLY) // changed only through Holds
+    // ---- Generic flag helpers ----
     fun getFlag(c: Context, k: String) = flag(c, k)
     fun setFlag(c: Context, k: String, v: Boolean) = putFlag(c, k, v)
 
@@ -226,15 +202,8 @@ object Prefs {
     fun approved(c: Context) = set(c, K_APPROVED)
     fun autoSuspended(c: Context) = Holds.get(c, Hold.SUSPEND_APPROVAL) // changed only through Holds
 
-    // ---- Always-blocked apps ----
-    fun blockedPkgs(c: Context) = set(c, K_BLOCKED_PKGS)
-
-    // ---- Kiosk ----
-    const val K_KIOSK_ON = "kioskOn"
-    fun kioskOn(c: Context) = flag(c, K_KIOSK_ON)
-    fun setKioskOn(c: Context, v: Boolean) = putFlag(c, K_KIOSK_ON, v)
+    // ---- QR provisioning ----
     const val PROV_URL = "provUrl" // last APK link used for the setup QR code
-    fun kioskPkgs(c: Context) = set(c, K_KIOSK_PKGS)
 }
 
 /**

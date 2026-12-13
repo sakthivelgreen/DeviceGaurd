@@ -400,6 +400,17 @@ fun LinearLayout.text(s: CharSequence, size: Float = 14f, bold: Boolean = false,
     return t
 }
 
+/** A PC (ADB) command: what it does, then the command in monospace. Tap the command to copy it. */
+fun LinearLayout.commandRow(what: String, cmd: String) {
+    text(what, 12f).alpha = 0.75f
+    text(cmd, 11f, bold = true).apply {
+        typeface = Typeface.MONOSPACE
+        setTextIsSelectable(true)
+        setOnClickListener { Bloat.copy(context, cmd) }
+        setPadding(0, 0, 0, context.dp(8))
+    }
+}
+
 fun LinearLayout.section(s: String): TextView =
     text(s, 15f, bold = true).apply {
         setPadding(context.dp(4), context.dp(18), 0, context.dp(6))

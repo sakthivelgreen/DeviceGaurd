@@ -11,19 +11,31 @@ import android.content.Context
  * only when NO source wants it any more. So a schedule ending can't un-pause an app you paused by hand.
  *
  * Every change goes through [set]; never call Mdm.setSuspended / setHidden directly for policy.
- * (Force stop's brief hide → unhide is the only exception: it skips apps that are already hidden.)
+ * (Legacy.cleanup is the only exception: it releases hides of features that were removed in 3.0.)
  */
 enum class Hold(val key: String, val hide: Boolean, val label: String) {
     SUSPEND_MANUAL("suspManual", false, "you (Apps)"),
     SUSPEND_APPROVAL("autoSuspended", false, "Approved apps only"),
     SUSPEND_SCREEN_TIME("stSuspended", false, "Screen time"),
+    SUSPEND_SOCIAL("socialSuspended", false, "Social media block"),
     HIDE_MANUAL("hideManual", true, "you (Apps / Bloatware)"),
-    HIDE_CHROME_ONLY("hiddenBrowsers", true, "Allow only Chrome"),
-    HIDE_BLOCKLIST("hideBlocked", true, "Blocked apps"),
 }
 
 object Holds {
     const val MIGRATED = "holdsV1"
+
+    /** Apps unhidden in the last 10 s: Android reports an unhide as "package added", which isn't a new install. */
+    private val unhidden = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Records that [pkg] is about to be unhidden (call right before Mdm.setHidden(pkg, false)). */
+    fun noteUnhide(pkg: String) { unhidden[pkg] = android.os.SystemClock.elapsedRealtime() + 10_000 }
+
+    /** True if [pkg] was unhidden in the last few seconds (so its "package added" broadcast isn't a real install). */
+    fun recentlyUnhidden(pkg: String): Boolean {
+        val until = unhidden[pkg] ?: return false
+        if (android.os.SystemClock.elapsedRealtime() > until) { unhidden.remove(pkg); return false }
+        return true
+    }
 
     fun get(c: Context, h: Hold): Set<String> = Prefs.getSet(c, h.key)
 
@@ -57,7 +69,7 @@ object Holds {
         val failed = mutableListOf<String>()
         if (hide) {
             want.forEach { p -> if (!runCatching { m.setHidden(p, true) }.getOrDefault(false)) failed += p }
-            release.forEach { p -> runCatching { m.setHidden(p, false) } }
+            release.forEach { p -> noteUnhide(p); runCatching { m.setHidden(p, false) } }
         } else {
             if (want.isNotEmpty()) failed += runCatching { m.setSuspended(want, true) }.getOrDefault(want)
             if (release.isNotEmpty()) runCatching { m.setSuspended(release, false) }
@@ -81,14 +93,15 @@ object Holds {
 
     /**
      * One-time migration from the old version, where manual pauses/hides weren't recorded: every app that's
-     * paused or hidden now but not claimed by a feature is recorded as a manual pause/hide (or Blocked apps).
+     * paused or hidden now but not claimed by a feature is recorded as a manual pause/hide. Apps hidden by the
+     * old Blocked apps list go to its legacy list, which Legacy.cleanup releases (that feature was removed in 3.0).
      */
     fun migrate(c: Context) {
         if (Prefs.getFlag(c, MIGRATED)) return
         val m = Mdm(c)
         if (!m.isOwner) return
         val pkgs = Apps.packages(c)
-        val blocked = Prefs.blockedPkgs(c)
+        val blocked = Prefs.getSet(c, Legacy.BLOCKED_PKGS)
         val susp = mutableSetOf<String>()
         val hideManual = mutableSetOf<String>()
         val hideBlocked = mutableSetOf<String>()
@@ -101,7 +114,7 @@ object Holds {
         }
         Prefs.setSet(c, Hold.SUSPEND_MANUAL.key, get(c, Hold.SUSPEND_MANUAL) + susp)
         Prefs.setSet(c, Hold.HIDE_MANUAL.key, get(c, Hold.HIDE_MANUAL) + hideManual)
-        Prefs.setSet(c, Hold.HIDE_BLOCKLIST.key, get(c, Hold.HIDE_BLOCKLIST) + hideBlocked)
+        Prefs.setSet(c, Legacy.HIDE_BLOCKED, Prefs.getSet(c, Legacy.HIDE_BLOCKED) + hideBlocked)
         Prefs.setFlag(c, MIGRATED, true)
     }
 }

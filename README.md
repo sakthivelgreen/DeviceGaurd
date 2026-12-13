@@ -1,10 +1,12 @@
 # DeviceGuard MDM
 
 **Author:** Sakthivel J
-**Package:** `com.devguard.mdm` · **Version:** 2.1 (versionCode 3) · **Min Android:** 10 (API 29) · **Target/Compile:** Android 16 (API 36)
+**Package:** `com.devguard.mdm` · **Version:** 3.0 (versionCode 5) · **Min Android:** 10 (API 29) · **Target/Compile:** Android 16 (API 36)
 **Language:** Kotlin · **UI:** Android Views built in code (no XML layouts) with Material 3 components
 
-DeviceGuard MDM is a single-phone Mobile Device Management app. It runs as Android **Device Owner**, which lets it control the Play Store, block or remove apps, filter websites, lock down device settings, clean up bloatware and run the phone in kiosk mode. You manage everything on the phone, behind an admin PIN; no server is needed.
+DeviceGuard MDM is a single-phone Mobile Device Management app. It runs as Android **Device Owner**, which lets it block social media apps, limit Snapchat, force a Private DNS website filter, control the Play Store and apps, lock down device settings and clean up bloatware. You manage the phone behind an admin PIN; no server is needed.
+
+**PC-locked policies (3.0):** the **social media block** (every social app except WhatsApp and Snapchat), the **Snapchat daily limit** (10 minutes) and the **Private DNS filter** can't be changed in the app at all, not even with the PIN. Only ADB commands from a PC change them (§0 J).
 
 **Known issues and planned fixes:** kept locally in `ISSUES.md` (not in git; reference the issue ID, e.g. `B-01`, in commit messages)
 
@@ -12,7 +14,7 @@ DeviceGuard MDM is a single-phone Mobile Device Management app. It runs as Andro
 
 ## Contents
 
-0. [Quick reference: install, Device Owner, update, uninstall](#0-quick-reference-install-device-owner-update-uninstall) (incl. **I. Reset a forgotten admin PIN**)
+0. [Quick reference: install, Device Owner, update, uninstall](#0-quick-reference-install-device-owner-update-uninstall) (incl. **I. Reset a forgotten admin PIN** and **J. PC-only controls (ADB)**)
 1. [Features](#1-features)
 2. [Requirements](#2-requirements)
 3. [Set up the build environment (from scratch)](#3-set-up-the-build-environment-from-scratch)
@@ -71,15 +73,16 @@ Good for previewing the UI on any phone. Controls stay disabled ("Setup needed")
    & $adb shell dpm list-owners
    # → User 0: admin=com.devguard.mdm/.AdminReceiver,DeviceOwner,Affiliated
    ```
-4. One-time permission so DeviceGuard can set **and lock** Private DNS itself (needed on vivo, and when Private Space exists):
+4. Two one-time grants (they survive app updates with `install -r`, but have to be run again after an uninstall or reset):
    ```powershell
-   & $adb shell pm grant com.devguard.mdm android.permission.WRITE_SECURE_SETTINGS
+   & $adb shell pm grant com.devguard.mdm android.permission.WRITE_SECURE_SETTINGS   # Private DNS: instant put-back + Wi-Fi fallback
+   & $adb shell appops set com.devguard.mdm GET_USAGE_STATS allow                   # Screen time: REQUIRED for the Snapchat limit
    ```
-   It survives app updates (`install -r`), but has to be run again after an uninstall or reset.
-   For **Screen time** (limits and usage): `& $adb shell appops set com.devguard.mdm GET_USAGE_STATS allow` (or Settings → Usage access → DeviceGuard).
-   Optional, so Background apps can show Android's Restricted state: `& $adb shell pm grant com.devguard.mdm android.permission.GET_APP_OPS_STATS`
+   Without usage access the Snapchat limit can't be counted, so **Snapchat stays paused** until it's given (fail closed). Usage access can also be turned on in Settings → Usage access → DeviceGuard.
+   Without `WRITE_SECURE_SETTINGS` the Private DNS lock still works through the Device Owner API (put back within about a minute), but the Wi-Fi fallback (§7 Websites) is off.
 5. On the phone: open **DeviceGuard MDM** → create the **admin PIN**. The dashboard card turns blue: **"Device protected"**.
 6. Now sign in to Google and other accounts and reinstall your apps, before turning on account/install restrictions.
+7. The PC-locked policies are already on: social media block, Snapchat 10 min/day, Private DNS = the host stored on the phone (or AdGuard Family). Check them with `STATUS` (§0 J).
 
 If step 2 fails, see §12 (errors such as *already some accounts* or *several users*).
 
@@ -100,13 +103,17 @@ cd D:\TV_CLEANUP\MDM_App; .\gradlew.bat assembleDebug
 - The new APK must be signed with the **same key**: `keys\deviceguard.keystore` via `keystore.properties` (§10.9). Keep both backed up.
 
 ### E. Remove Device Owner (keep the app installed)
-Pick one:
-- **In the app (recommended):** Dashboard → **Danger zone → Remove Device Owner (release all controls)**. This undoes every restriction, unhides and unsuspends apps, clears website filters and kiosk, then gives up ownership.
-- **Over ADB** (if you forgot the PIN or the app misbehaves; works because the app is `testOnly`):
+Since 3.0 this is **PC-only**, like the other locked policies (otherwise the PIN alone would undo all of them). The in-app **Danger zone → Remove Device Owner (from the PC)** only shows the command. Pick one:
+- **Release everything (recommended, any build):** undoes every restriction, unpauses and unhides apps, turns the social media block, Snapchat limit and Private DNS filter off, then gives up ownership.
+  ```powershell
+  & $adb shell am broadcast -a com.devguard.mdm.RELEASE -n com.devguard.mdm/.AdbReceiver
+  # → data="Device Owner removed: every policy was released. DeviceGuard can now be uninstalled."
+  ```
+- **Debug (`testOnly`) builds only**, if the app misbehaves:
   ```powershell
   & $adb shell dpm remove-active-admin com.devguard.mdm/.AdminReceiver
   ```
-  ⚠️ The ADB route **doesn't undo policies** the app set (hidden apps, restrictions, Private DNS). Prefer the in-app route, or re-enable things by hand afterwards.
+  ⚠️ This route **doesn't undo policies** the app set (paused/hidden apps, Private DNS). Prefer `RELEASE`, or re-enable things by hand afterwards.
 
 > After removal, making it Device Owner again needs a phone with no accounts or extra users, which usually means another factory reset.
 
@@ -123,7 +130,7 @@ If uninstall says `DELETE_FAILED_DEVICE_POLICY_MANAGER`, Device Owner is still a
 1. Back up that phone and factory reset it (skip all sign-ins).
 2. Turn on Developer options → USB debugging (and Install via USB on vivo), then connect ADB (§5).
 3. Do **B** (install, set Device Owner, set the PIN).
-4. Configure the policies again (the settings live on each phone, not on the PC).
+4. Configure the policies again (the settings live on each phone, not on the PC). The PC-locked policies start with their defaults (§0 J).
 
 ### H. Lost access?
 | Situation | Way out |
@@ -162,7 +169,73 @@ Then open DeviceGuard on the phone → **Create admin PIN** → set a new PIN �
 | Removes protections or data | No | No |
 
 Security: the ADB reset only accepts the ADB shell (the receiver requires the `DUMP` permission), so other apps can't trigger it. Wrong answers: after 5 wrong answers (PIN, recovery code or two-factor code, counted together) each further wrong answer waits 30 s, 1 min, 2 min … up to 1 hour; closing the app doesn't reset it.
-| Stuck in kiosk | Long-press the kiosk title → PIN → Exit, or **E** via ADB |
+
+### J. PC-only controls (ADB): social media, Snapchat, Private DNS
+
+The **social media block**, the **Snapchat limit** and the **Private DNS filter** can't be changed on the phone (no switch, no PIN, not by a profile import). They change only with these commands. They are broadcasts to `.AdbReceiver`, which requires the `DUMP` permission: only the ADB shell (and the system) holds it, so other apps on the phone can't send them. USB debugging must be on and this PC allowed. The phone answers on the last line as `data="…"`.
+
+```powershell
+$adb = ".\platform-tools\adb.exe"
+$r   = "com.devguard.mdm/.AdbReceiver"
+& $adb shell am broadcast -a com.devguard.mdm.STATUS -n $r                  # show everything
+```
+
+**Social media block** (on by default; blocks every app on the built-in list, §7 Social apps; WhatsApp and Snapchat are not on it):
+```powershell
+& $adb shell am broadcast -a com.devguard.mdm.SOCIAL_BLOCK_OFF -n $r        # DISABLE the whole block (paused social apps open again)
+& $adb shell am broadcast -a com.devguard.mdm.SOCIAL_BLOCK_ON  -n $r        # ENABLE it again
+
+# Unblock (allow) ONE app, by package name or Play Store link:
+& $adb shell am broadcast -a com.devguard.mdm.SOCIAL_ALLOW -n $r --es pkg org.telegram.messenger   # Telegram
+& $adb shell am broadcast -a com.devguard.mdm.SOCIAL_ALLOW -n $r --es pkg com.linkedin.android      # LinkedIn
+# Block ONE app again (also works for apps that aren't on the list, e.g. Snapchat or WhatsApp):
+& $adb shell am broadcast -a com.devguard.mdm.SOCIAL_BLOCK -n $r --es pkg org.telegram.messenger
+```
+An app that's installed when it gets blocked is **paused** (data kept); a blocked app that gets **installed** is removed at once.
+
+**Snapchat daily limit** (on by default, 10 minutes a day, resets at midnight):
+```powershell
+& $adb shell am broadcast -a com.devguard.mdm.SNAPCHAT_LIMIT_OFF -n $r                  # DISABLE (unlock) the limit
+& $adb shell am broadcast -a com.devguard.mdm.SNAPCHAT_LIMIT_ON  -n $r                  # ENABLE again (keeps the last minutes, default 10)
+& $adb shell am broadcast -a com.devguard.mdm.SNAPCHAT_LIMIT_ON  -n $r --ei minutes 20  # ENABLE with another limit (1–1440)
+```
+
+**Private DNS filter** (on by default: the host that was stored on the phone, otherwise AdGuard Family):
+```powershell
+& $adb shell am broadcast -a com.devguard.mdm.DNS_SET -n $r --es host family.adguard-dns.com     # ENABLE / change the filter
+& $adb shell am broadcast -a com.devguard.mdm.DNS_SET -n $r --es host family.cloudflare-dns.com  # another filter
+& $adb shell am broadcast -a com.devguard.mdm.DNS_OFF -n $r                                      # DISABLE (Private DNS → Automatic, unlocked)
+
+# Wi-Fi fallback: on a Wi-Fi that blocks the filter's port 853, switch to Automatic there (on by default)
+& $adb shell am broadcast -a com.devguard.mdm.DNS_FALLBACK_OFF -n $r       # DISABLE: filter on every network (such a Wi-Fi then has no internet)
+& $adb shell am broadcast -a com.devguard.mdm.DNS_FALLBACK_ON  -n $r       # ENABLE again
+```
+
+**Remove Device Owner** (releases everything, §0 E):
+```powershell
+& $adb shell am broadcast -a com.devguard.mdm.RELEASE -n $r
+```
+
+| Feature | Enable | Disable |
+|---|---|---|
+| Social media block (all) | `SOCIAL_BLOCK_ON` | `SOCIAL_BLOCK_OFF` |
+| One app | `SOCIAL_BLOCK --es pkg <package>` | `SOCIAL_ALLOW --es pkg <package>` |
+| Snapchat limit | `SNAPCHAT_LIMIT_ON [--ei minutes N]` | `SNAPCHAT_LIMIT_OFF` |
+| Private DNS filter | `DNS_SET --es host <host>` | `DNS_OFF` |
+| Wi-Fi fallback | `DNS_FALLBACK_ON` | `DNS_FALLBACK_OFF` |
+| Device Owner | `dpm set-device-owner` (§0 B) | `RELEASE` |
+
+Example `STATUS` answer:
+```
+Broadcast completed: result=0, data="DeviceGuard 3.0 (5) · Device Owner: yes
+Social media block: ON · allowed: WhatsApp, Snapchat
+  blocked apps on the phone (paused): LinkedIn, Telegram
+Snapchat limit: ON · 10 min/day · used today: 3 min · usage access: yes
+Private DNS: family.adguard-dns.com (locked) · Android now: family.adguard-dns.com · fallback: ON · WRITE_SECURE_SETTINGS: yes"
+```
+- Not Device Owner → every command except `STATUS` answers `DeviceGuard is not Device Owner, so nothing was changed.`
+- With **Restrictions → Block Developer options & USB debugging** on, ADB is cut off, so these policies can't be changed until that switch is turned off in the app.
+- No `data=` in the answer: see §12.
 
 ---
 
@@ -170,28 +243,26 @@ Security: the ADB reset only accepts the ADB shell (the receiver requires the `D
 
 | Area | What you can do |
 |---|---|
-| **Dashboard** | Gradient status card (protected / setup needed) and rounded square tiles in 3 columns. **Manage:** Apps, Websites, Restrictions, Bloatware, Blocked apps, Play Store, Kiosk, About, Lock panel. **Quick actions:** Lock now, Reboot, Change PIN. **Danger zone** button. |
+| **Dashboard** | Gradient status card (protected / setup needed) with pills (social block, Snapchat limit, DNS, restriction count) and rounded square tiles in 3 columns. **Manage:** Apps, Social apps, Websites, Screen time, Restrictions, Bloatware, Settings. **Quick actions:** Lock now, Reboot, Lock panel. **Danger zone** button. |
+| **Social media block** 🔒 | Every social media app on the built-in list (Instagram, Facebook, Messenger, Threads, X, TikTok, Reddit, Pinterest, LinkedIn, Discord, Telegram, ShareChat, Moj, Josh…) is blocked; **WhatsApp and Snapchat are allowed**. A blocked app that gets installed is **uninstalled at once**; one that was already on the phone is **paused** (data kept). Changed **only over ADB** (§0 J). |
+| **Snapchat limit** 🔒 | Snapchat gets **10 minutes a day** (paused until midnight after that). No extra time, no change in the app; only ADB turns it off or changes the minutes. |
+| **Website filter** 🔒 | Private DNS forced to a filtering resolver and locked; the host stored on the phone is used (AdGuard Family if none). Wi-Fi fallback for networks that block port 853. Changed **only over ADB**. |
 | **Play Store** | **Allow** or **Hide** (icon removed, can't open). *Suspend is not possible on this phone: the Play Store is Android's required package verifier, which Android never lets anyone pause. The app explains this and offers Hide.* |
 | **Install control** | **Approved apps only**: new installs are paused until you approve them (apps installed while the admin panel is unlocked are approved automatically). **Block all installs**: nothing can be installed, including over ADB. |
-| **Per-app control** | For any app: Hidden, Suspended, Block uninstall, Approved, Allowed in kiosk, plus silent **Uninstall** for user-installed apps. |
-| **Blocked apps** | "Always block" list from a Play Store link, a package name, the installed apps, or quick-add tiles. A blocked app is **silently uninstalled the moment it's installed**, with an "… is not allowed" notification. |
-| **Website blocking** | (1) **Family-safe filter**: forced and locked Private DNS (Cloudflare Family / Security, AdGuard Family, or a custom DNS-over-TLS host). (2) **Chrome rules**: your blocked-site list, adult filter, SafeSearch, YouTube restricted mode, no incognito, and hide other browsers. |
-| **Search keyword blocker** | Google, Bing, DuckDuckGo, Yahoo and YouTube searches that are a blocked keyword or start with it are refused in Chrome and every browser that accepts the Chromium policy profile. Whole words, or word starts with `*`. The list is hidden behind the admin PIN; removing a keyword needs the filter guard. No accessibility service (banking and payment apps refuse to open while one is on). |
-| **Device restrictions** | Camera, screenshots, factory reset, safe mode, add users, accounts, app settings, developer options/ADB, installs/uninstalls, sideloading, Wi-Fi, mobile network, hotspot, Bluetooth, VPN, Private DNS, USB file transfer, SD card, date/time, location, calls, SMS. |
+| **Per-app control** | For any app: Hidden, Suspended, Block uninstall, Approved, plus silent **Uninstall** for user-installed apps and per-app permissions. |
+| **Device restrictions** | Camera, screenshots, factory reset, safe mode, add users, accounts, app settings, developer options/ADB, installs/uninstalls, sideloading, Wi-Fi, mobile network, hotspot, Bluetooth, VPN, USB file transfer, SD card, date/time, location, calls, SMS. (The Private DNS lock follows the filter automatically.) |
 | **Bloatware** | Every built-in app rated **Safe / Caution / Keep / Unknown** in 2×2 tabs. **Per-app on/off switch**, restore, and copyable ADB "remove completely" command. PC script `tools\debloat.ps1` for bulk list/disable/remove/restore with an undo log. |
-| **Background apps** | **Force stop** any app (Apps → app → Actions…, or Background apps → tap). **No background running** per app: listed apps are force-stopped ~10 s after the screen turns off. Optional Android **Restricted** mode over ADB (`tools\background.ps1`). |
-| **Screen time** | **Daily app limits** (app paused until midnight), **schedules** (block apps and websites at set times, e.g. study or bedtime), **temporary unlock** (+15/30/60 min), **usage dashboard** (today + last 7 days). Needs one-time Usage access. |
+| **Screen time** | **Daily app limits** (app paused until midnight), **schedules** (pause apps at set times, e.g. study or bedtime), **temporary unlock** (+15/30/60 min, not for the locked Snapchat limit), **usage dashboard** (today + last 7 days). Needs one-time Usage access. |
 | **Two-factor unlock** | PIN + 6-digit code from Zoho OneAuth or Google Authenticator (TOTP, offline). |
 | **App permissions** | Per app and per permission group: let the user decide / always allow / always deny (location, camera, microphone, contacts, SMS…). |
 | **Wi-Fi allowlist** | Only the listed Wi-Fi networks can be joined (Android 13+). |
 | **System updates** | Phone default / install automatically / install at night / postpone 30 days. |
-| **Profile backup** | Export every setting to a JSON file and import it again, e.g. after a reset. Secrets aren't exported. |
+| **Profile backup** | Export your settings to a JSON file and import them again, e.g. after a reset. Secrets and the PC-locked policies aren't included. |
 | **QR provisioning** | Set up another phone as Device Owner by scanning a QR code during setup, with no PC. |
 | **Lock screen & branding** | "Managed by **Sakthivel J**" instead of "your organization", plus your own lock screen line and the message shown when something is blocked. The managed notice itself can't be hidden. |
 | **App updates** | Silent auto-update from GitHub Releases (`build-<versionCode>` tags). `tools\release.ps1` builds and publishes. |
-| **Kiosk mode** | Lock the phone to chosen apps (lock task mode plus a forced home screen showing app tiles). |
-| **Device actions** | Lock now, reboot, change PIN, release Device Owner, factory reset. |
-| **Self-protection** | The MDM can't be uninstalled while it is Device Owner. Admin PIN of 6–12 digits (salted PBKDF2-SHA256, 100,000 rounds; no all-same or in-a-row PINs), 5-minute session, growing lockout: after 5 wrong answers (PIN, recovery code or two-factor code, counted together) each further wrong answer waits 30 s, 1 min, 2 min … up to 1 hour; closing the app doesn't reset it. |
+| **Device actions** | Lock now, reboot, factory reset; release Device Owner from the PC (§0 E). |
+| **Self-protection** | The MDM can't be uninstalled, force-stopped or have its data cleared while it is Device Owner. Admin PIN of 6–12 digits (salted PBKDF2-SHA256, 100,000 rounds; no all-same or in-a-row PINs), 5-minute session, growing lockout: after 5 wrong answers (PIN, recovery code or two-factor code, counted together) each further wrong answer waits 30 s, 1 min, 2 min … up to 1 hour; closing the app doesn't reset it. |
 
 ---
 
@@ -366,71 +437,53 @@ Open **DeviceGuard MDM** and enter the PIN. The session locks after 5 minutes of
 - Resetting the PIN never turns any protection off.
 
 ### Dashboard
-- **Status card:** blue "Device protected" when Device Owner, orange "Setup needed" otherwise. Pills show web filtering, approval mode, active restriction count and Play Store state.
-- **Manage tiles:** Apps · Websites · Screen time · Restrictions · Background · Blocked apps · Bloatware · Kiosk · Settings (Play Store state is shown in the status card; control it in Apps)
+- **Status card:** blue "Device protected" when Device Owner, orange "Setup needed" otherwise. Pills show the social media block, the Snapchat limit, the DNS filter and the active restriction count.
+- **Manage tiles:** Apps · Social apps · Websites · Screen time · Restrictions · Bloatware · Settings. 🔒 on a tile = PC-locked policy.
 - **Quick actions:** Lock now · Reboot · Lock panel
-- **Danger zone** (red button): Remove Device Owner (releases everything) · Factory reset (type `WIPE`)
+- **Danger zone** (red button): Remove Device Owner (shows the PC command, §0 E) · Factory reset (type `WIPE`)
 
 ### Apps
 - **Play Store tiles:** Allow / Suspend / Hide, with the current one highlighted. On this phone Suspend isn't allowed (see §11), so tapping it offers **Hide** instead.
 - **Approved apps only:** everything installed when you switch it on counts as approved. Later installs are paused, and you approve them by tapping the app and ticking **Approved**. Apps you install within 5 minutes of entering the PIN are approved automatically.
 - **Block all installs:** blocks every install.
-- **Tap an app** for checkboxes: Hidden, Suspended, Block uninstall, Approved, Allowed in kiosk. User apps also get **Uninstall** (silent). System apps get a link to **Bloatware**.
+- **Tap an app** for checkboxes: Hidden, Suspended, Block uninstall, Approved. **Actions…** → Permissions…, plus **Uninstall** (silent) for user apps or a link to **Bloatware** for system apps.
+- Row tags: HIDDEN, SUSPENDED, NO-UNINSTALL, **SOCIAL-BLOCKED** (paused by the social media block), **LIMIT-LOCKED** (Snapchat's PC-locked limit), UNAPPROVED, system. Unticking *Suspended* on a social-blocked app only removes your own pause; the app says "Still paused by: Social media block".
 - **Show system apps** includes built-in apps.
 
-### Blocked apps (stop specific apps being installed)
-Android can't show "not allowed" inside the Play Store without Google's managed Google Play, so DeviceGuard **removes a blocked app the moment it's installed**.
-1. Dashboard → **Blocked apps**.
-2. Add an app:
-   - **Play Store link:** app page → **⋮** → **Share** → **Copy link**, then paste it and tap **Block this app**.
-   - **Package name**, e.g. `com.instagram.android`.
-   - **Choose from installed apps**, or a **Quick add** tile (Instagram, Facebook, Snapchat, Free Fire, Free Fire MAX, BGMI, Roblox, TikTok, Netflix).
-3. Already-installed apps are uninstalled right away (after a confirmation listing them).
-4. Future installs are removed within seconds, with a notification "… is not allowed". The list is also checked at boot.
-5. Tap a blocked app → **Allow** to unblock.
+### Social apps (PC-locked)
+Dashboard → **Social apps** (read-only). Every app on the built-in list in `SocialBlock.kt` is blocked; **WhatsApp and Snapchat are not on it** and stay allowed.
 
-For an extra layer, use the Play Store's own **parental controls** (Play Store → profile → Settings → Family → Parental controls → PIN → age rating).
+| Group | Apps on the list |
+|---|---|
+| Meta | Instagram, Instagram Lite, Threads, Facebook, Facebook Lite, Messenger, Messenger Lite |
+| Short video / feeds | TikTok (3 variants), Likee, Lemon8, Moj, Josh, Chingari, MX TakaTak, Roposo, Triller-type apps are not listed |
+| Networks / communities | X (Twitter), Reddit, Pinterest, LinkedIn, Tumblr, Quora, Bluesky, Mastodon, Koo, VK, ShareChat, BeReal, Yubo, Clubhouse |
+| Chat with public channels | Telegram, Telegram (web version), Telegram X, Discord, WeChat, LINE, Kik, Hike |
+| Live streaming | Bigo Live, Tango, Twitch |
+
+- **Installing a blocked app** (Play Store, APK, anything): it's **uninstalled straight away**, with a "… is not allowed" notification. Android can't show "not allowed" inside the Play Store without managed Google Play.
+- **A blocked app already on the phone** (when the block starts, after an update, a system app, or an app that was just unhidden) is **paused**: greyed out, can't be opened, its data is kept. Allowing it from the PC restores it as it was.
+- The screen lists the blocked apps on this phone, the allowed apps (WhatsApp, Snapchat, plus any allowed from the PC) and the PC commands (tap to copy).
+- **Nothing can be changed on the phone.** Allow or block one app, or turn the whole block off, with the commands in §0 J. Any app (also one not on the list) can be blocked from the PC by package name.
+- Updating from 2.x: social apps that are installed (e.g. Telegram, LinkedIn) are **paused, not deleted**.
 
 ### Websites
-1. **Family-safe filter:** **Choose filter**:
+Dashboard → **Websites** (read-only). 3.0 keeps **only the Private DNS filter**; the blocked-site list, quick-add presets, search keyword blocker, Chrome rules (incl. Allow only Chrome, SafeSites, SafeSearch, YouTube restricted, no incognito) and the filter guard were removed.
 
-   | Option | Private DNS host | Blocks |
-   |---|---|---|
-   | Cloudflare Family | `family.cloudflare-dns.com` | Adult content and malware |
-   | Cloudflare Security | `security.cloudflare-dns.com` | Malware |
-   | AdGuard Family | `family.adguard-dns.com` | Adult content, ads, trackers; SafeSearch |
-   | Custom | e.g. `dns.example.com` | Any DNS-over-TLS filter |
+- **What it does:** forces the phone's Private DNS (DNS-over-TLS) to a filtering service and locks it. It works in every app and browser, incognito included.
+- **Which filter:** on the first start of 3.0, DeviceGuard takes the Private DNS host **already stored on the phone** (Settings → Private DNS, even if Private DNS was off); if none is stored, **AdGuard Family**. After that only the PC changes it (`DNS_SET` / `DNS_OFF`, §0 J), so a `DNS_OFF` stays off.
 
-   The Private DNS setting is then locked.
-2. **Your blocked sites:** add domains (subdomains included) or quick-add tiles (Social media, Video, Games). The list feeds the Chrome rules.
-3. **Chrome rules:** **Enforce in Chrome** plus options (adult filter, SafeSearch, YouTube restricted, no incognito). Restart Chrome and check `chrome://policy`.
-   - **Allow only Chrome** (switch): hides every other browser now and **any browser installed later** (with a "… is not allowed" notification). Turning it off restores them. Chrome rules only work in Chrome, so other browsers must be blocked.
-   - Chrome rules **can't reach** browsers inside **Private Space** or the built-in browsers of apps (Instagram, Google app…). Turn on **Allow only Chrome** to hide other browsers; the family filter still covers every app.
+  | Filter | Private DNS host | Blocks |
+  |---|---|---|
+  | Cloudflare Family | `family.cloudflare-dns.com` | Adult content and malware |
+  | Cloudflare Security | `security.cloudflare-dns.com` | Malware |
+  | AdGuard Family | `family.adguard-dns.com` | Adult content, ads, trackers; SafeSearch |
+  | Any other | e.g. `dns.example.com` | Any DNS-over-TLS filter |
 
-**Recommended:** Cloudflare Family + Chrome rules + hide other browsers + Approved apps only.
+- **Lock:** if Private DNS is changed on the phone (also in vivo Settings, which ignores Android's lock restriction), it's put back with a "Private DNS is locked" notification: **at once** with the one-time `WRITE_SECURE_SETTINGS` grant (§0 B step 4), otherwise through the Device Owner API (usually within a minute). The "Lock Private DNS" restriction is set while a filter is set and isn't a switch in Restrictions any more.
+- The screen shows the host set from the PC, what Android is using now, the lock state, the one-time grant command if it's missing, and the PC commands.
 
-**Filter guard (self-control lock).** Websites → **Filter guard** (top card). When it's on, anything that **weakens website filtering** needs a challenge. Turning protections **on** is always instant.
-1. **Typing puzzle:** retype a random 40-character code. Pasting is blocked, and any mistake gives a new code.
-2. **Maths:** a 2-digit × 2-digit multiplication.
-3. **Cooling-off wait:** none, 15 (default), 30 or 60 minutes. After solving, wait, then repeat the same action **within 10 minutes** to confirm, or the request expires. The wait uses the time since boot, so changing the clock doesn't skip it and a reboot restarts it. The wait belongs to **that one action**: a different action can't be confirmed with it (you're asked to cancel the waiting request first).
-
-Guarded actions (Websites screen, plus **Settings → Import profile**, because a profile can turn filters off): filter → Off, a weaker filter (Cloudflare Security) or Custom; turning off any Chrome rule, Allow only Chrome or the incognito block; unblocking a site; shortening the wait; turning the guard off. The **Switch to Automatic when blocked** switch is **not** guarded. Switching between the family filters (Cloudflare Family ↔ AdGuard Family) is free. Restrictions, Blocked apps and the Danger zone are **not** guarded. A PIN reset doesn't turn the guard off.
-
-**Which layer blocks what.** The DNS filter (Private DNS) is the **main protection**. Chrome rules are an extra layer.
-
-| Blocked | DNS filter ON | DNS filter OFF |
-|---|---|---|
-| Your site list in Chrome | ✅ | ✅ (Chrome rules) |
-| Adult sites in Chrome | ✅ | ✅ (SafeSites, less complete) |
-| Adult sites in other browsers and in-app browsers | ✅ | ❌ |
-| Adult sites in incognito | ✅ (incognito can't bypass DNS) | Chrome incognito off only |
-| Private Space | ✅ (normal networks) | ❌ |
-
-When no DNS filter is active, the dashboard **Websites** tile turns red ("⚠ No filter") and the Websites screen shows a warning.
-
-**Incognito in other browsers:** only Chrome accepts a policy to disable private browsing on Android, so **Disable incognito / private browsing** also turns on **Allow only Chrome** (other browsers hidden, new ones hidden on install).
-
-**When the filter's DNS can't connect (Smart DNS, Wi-Fi only).** Some Wi-Fi networks, often office Wi-Fi, block the filter's secure DNS port **853**. With a strict Private DNS filter the internet then stops working there. DeviceGuard switches **Private DNS to Automatic on that Wi-Fi only** (Websites → **When the filter's DNS can't connect** → *Switch to Automatic when blocked*, on by default). On mobile data the filter is mandatory: it never switches to Automatic. No VPN is used.
+**Wi-Fi fallback (Smart DNS, on by default, PC switch `DNS_FALLBACK_ON/OFF`).** Some Wi-Fi networks, often office Wi-Fi, block the filter's secure DNS port **853**. With a strict Private DNS filter the internet then stops working there. DeviceGuard switches **Private DNS to Automatic on that Wi-Fi only**. On mobile data the filter is mandatory: it never switches to Automatic. No VPN is used. Needs the `WRITE_SECURE_SETTINGS` grant.
 
 | Situation | What happens | Internet gap |
 |---|---|---|
@@ -439,27 +492,16 @@ When no DNS filter is active, the dashboard **Websites** tile turns red ("⚠ No
 | Same Wi-Fi again | Remembered → switches instantly, then re-checked in the background | ~0–2 s |
 | While on Automatic on that Wi-Fi | Re-checked **every 3 minutes** and when the screen turns on; filter back as soon as it connects | none |
 | **Wi-Fi turned off or disconnected** | `WIFI_STATE_CHANGED` / default network lost → the filter is **enforced at once** | none |
-| **Mobile data** (or any non-Wi-Fi network) | Filter always enforced, never Automatic (if the filter itself is down, mobile internet waits for it) | none |
+| **Mobile data** (or any non-Wi-Fi network) | Filter always enforced, never Automatic | none |
 
-- A notification "Private DNS on Automatic" shows while a Wi-Fi network has it on Automatic; the Websites screen shows the filter as *paused* (orange).
-- On such a network only the **Chrome rules** still block (your site list, SafeSites, SafeSearch). The family DNS filter does not.
-- The lock stays on: while paused, Private DNS is held at Automatic and changes are reverted; elsewhere it's held at the filter.
+- A notification "Private DNS on Automatic" shows while a Wi-Fi network has it on Automatic; the Websites screen shows "Filter paused on this Wi-Fi".
+- On such a network nothing filters websites (there are no Chrome rules any more). Turn the fallback off with `DNS_FALLBACK_OFF` if that matters more than internet on that Wi-Fi.
 - Wi-Fi login pages (captive portals) are left alone until you've logged in.
-- **Forget remembered networks** button: clears the list of networks known to block 853.
-- Needs the one-time `WRITE_SECURE_SETTINGS` grant (§0 B step 4).
-
-**Private DNS lock on vivo / with Private Space.** vivo's Settings app ignores Android's "Lock Private DNS" restriction, and Private Space blocks the normal Device Owner method. After the one-time grant (§0 B step 4), DeviceGuard writes Private DNS itself and **reverts any change instantly**, with a "Private DNS is locked" notification. The Websites screen shows 🔒 Locked. Without the grant you can still set it from the PC, which applies to the whole phone, including Private Space:
-```powershell
-$adb = ".\platform-tools\adb.exe"
-& $adb shell settings put global private_dns_mode hostname
-& $adb shell settings put global private_dns_specifier family.cloudflare-dns.com   # or family.adguard-dns.com
-& $adb shell settings get global private_dns_specifier                              # check
-```
-Then in the app turn on **Restrictions → Lock Private DNS**, so the user can't change it. The Websites screen shows it as "Current: Cloudflare Family". To turn it off: `& $adb shell settings put global private_dns_mode opportunistic`.
+- Setting a new filter with `DNS_SET` forgets the remembered networks.
 
 ### Restrictions
-Switches grouped in cards. Recommended baseline: Block factory reset, Block safe mode, Block adding users, Block app settings changes, Lock VPN settings, Lock Private DNS.
-⚠️ **Block Developer options & USB debugging** cuts off ADB; only the app can undo it.
+Switches grouped in cards. Recommended baseline: Block factory reset, Block safe mode, Block adding users, Block Private Space, Block app settings changes, Lock VPN settings. (There's no "Lock Private DNS" switch: it follows the PC-set filter.)
+⚠️ **Block Developer options & USB debugging** cuts off ADB, so the PC-locked policies (§0 J) can't be changed until it's turned off here again.
 
 ### Bloatware
 - **2×2 tabs:** 🟢 Safe · 🟠 Caution · 🔴 Keep · ⚪ Unknown, with app counts.
@@ -477,30 +519,15 @@ Switches grouped in cards. Recommended baseline: Block factory reset, Block safe
 ```
 Bulk actions are allowed only for SAFE or CAUTION. Every change is logged in `tools\debloat-log.csv`.
 
-### Background apps (force stop + no background running)
-Dashboard → **Background**:
-- **Tap an app** → **Force stop**. It's closed completely (same as Settings → Force stop), and its notifications and alarms stop until it's opened again. Also available in **Apps → tap app → Actions… → Force stop now**.
-- **Switch next to an app = no background running.** About **10 s after the screen turns off**, DeviceGuard force-stops every switched-on app. Turning the screen back on within 10 s cancels it. The apps start normally when you open them. The **Stop when screen turns off** switch, **Last run**, and **Stop all listed apps now** are at the top.
-- Status per app: **Stopped** / **Can run**, plus **Android Restricted** once the PC mode is applied (after the one-time grant below).
-- Messaging and alarm apps (WhatsApp, Telegram, Zoho Cliq/Mail, Gmail, Clock, OneAuth, Spotify) show a warning: they won't get messages, alarms or playback while stopped.
-- Can't be stopped: DeviceGuard, core system apps (Keep list), the home screen app, keyboard, SMS app and phone app.
-- **Android Restricted mode (optional, PC):** Android's own "Restricted" battery mode blocks *all* background work and survives reboots, but only ADB can set it. Use **Copy apply command** in the app, or run from `MDM_App\tools`:
-  ```powershell
-  .\background.ps1 -Action status      # state of every app on the Background list
-  .\background.ps1 -Action apply       # restrict them all
-  .\background.ps1 -Action undo        # back to normal
-  .\background.ps1 -Action apply -Package org.videolan.vlc
-  ```
-  To let the app show which apps are Restricted, run once: `& $adb shell pm grant com.devguard.mdm android.permission.GET_APP_OPS_STATS`
-
 ### Screen time
 Dashboard → **Screen time**. Needs Usage access (one-time, see §0 B); schedules work without it.
+- **Snapchat limit 🔒 (PC-locked):** Snapchat gets **10 minutes a day** by default. When it's used up, Snapchat is **paused until midnight**. The card shows the limit and today's use; tapping Snapchat anywhere only explains how to change it from the PC. It can't be changed, removed or extended in the app (no extra time). `SNAPCHAT_LIMIT_OFF` / `SNAPCHAT_LIMIT_ON [--ei minutes N]` (§0 J). **Without usage access Snapchat stays paused** (the time can't be counted, so it fails closed).
 - **Today:** time per app with a progress bar against its limit; ⛔ = paused.
-- **Daily limits:** *Add a daily limit* → pick an app → 15 min … 4 h. When the limit is reached the app is **paused until midnight** (Android's "app paused" screen) and a notification says why.
-- **Extra time:** tap an app → *Allow 15/30 more minutes / 1 more hour*. It runs even if a limit or schedule blocks it.
-- **Schedules:** *Add a schedule* → name, days, start and end time (overnight works, e.g. 22:00–06:00), apps to block, websites to block (comma separated). Inside the time window the apps are paused and the sites are added to the Chrome rules. Switch a schedule on/off, or tap *Edit* to change or delete it.
+- **Daily limits:** *Add a daily limit* → pick an app → 15 min … 4 h. When the limit is reached the app is **paused until midnight** (Android's "app paused" screen) and a notification says why. Snapchat's locked limit is shown with 🔒.
+- **Extra time:** tap an app → *Allow 15/30 more minutes / 1 more hour*. It runs even if a limit or schedule blocks it (not for the locked Snapchat limit).
+- **Schedules:** *Add a schedule* → name, days, start and end time (overnight works, e.g. 22:00–06:00), apps to pause. Switch a schedule on/off, or tap *Edit* to change or delete it. (Websites in schedules were removed with the Chrome rules; old schedules keep their apps.)
 - **Last 7 days:** total per day and the most-used apps of the week.
-- **Automatic date & time stays on** while screen time has limits or schedules: limits count by the clock, so changing the date would reset them. If it's turned off, DeviceGuard turns it back on within seconds and shows a notification.
+- **Automatic date & time stays on** while screen time has limits or schedules (always, while the Snapchat limit is on): limits count by the clock, so changing the date would reset them. If it's turned off, DeviceGuard turns it back on within seconds and shows a notification.
 - Checked every minute while the screen is on, and on screen on. Apps paused by another feature (approved-apps mode) stay paused. Protected apps (launcher, keyboard, SMS, phone, core system) can't be limited.
 
 ### App permissions
@@ -521,28 +548,9 @@ Dashboard → **Settings**:
   | Message when something is blocked | Blocked by Sakthivel J | Pop-up when a blocked setting is tapped |
   | Device admin info | This phone is managed by Sakthivel J with DeviceGuard MDM. | Settings → Security → Device admin apps |
   Android always shows that a Device Owner manages the phone. Only these texts can change. They're applied at every start, after updates and after a profile import; lock screen changes show after the screen turns off and on.
-- **Backup & restore profile:** *Export profile…* saves a `deviceguard-profile-YYYYMMDD.json` (restrictions, hidden/suspended/uninstall-blocked apps, filters, blocked apps and sites, screen time, background list, Chrome rules, Wi-Fi list, update policy). *Import profile…* applies one. PIN, recovery code, authenticator secret and tokens are never exported.
+- **Backup & restore profile:** *Export profile…* saves a `deviceguard-profile-YYYYMMDD.json` (restrictions, your hidden/suspended/uninstall-blocked apps, screen-time limits and schedules, Wi-Fi list, update policy, branding). *Import profile…* applies one. PIN, recovery code, authenticator secret and tokens are never exported, and the **PC-locked policies** (social media block, Snapchat limit, Private DNS) are neither exported nor imported, so a profile can't change them. Settings of removed 2.x features in an old profile are ignored.
 - **Set up another phone (QR code):** the APK link is filled in with the newest GitHub release (`https://github.com/sakthivelgreen/DeviceGaurd/releases/latest/download/DeviceGuard.apk`); add Wi-Fi if needed, then *Show QR*. On the new phone: welcome screen → tap 6 times → scan. Android downloads DeviceGuard, checks its signature and makes it Device Owner. Then set the PIN and import your profile. The QR code carries this app's signing-key fingerprint, so only your APK is accepted.
 - **App updates:** repository (default `sakthivelgreen/DeviceGaurd`, public, so no token). The check uses github.com's `releases/latest` redirect, not GitHub's API (which allows only 60 calls an hour per network); only APKs signed with this app's key, newer than the installed version and matching the `build-<versionCode>` tag are installed. *Check for updates now*, or turn on *Check daily (auto-install)*. Updates install silently as Device Owner. Debug builds never install a release (the development phone keeps its ADB escape hatch).
-
-### Blocked sites in Chrome
-Your blocked-site list (Websites → Your blocked sites, plus sites of an active screen-time schedule) is blocked as `URLBlocklist` rules in **Chrome and every browser that accepts the Chromium policy profile** (the Chrome rules card lists which took it). Browsers that ignore policies (1DM, Firefox and others) don't get these rules: turn on **Allow only Chrome** to hide them.
-
-While there are blocked sites or keywords, DeviceGuard can't be force-stopped or have its data cleared (`setUserControlDisabledPackages`); this also refuses `adb shell am force-stop`.
-
-### Search keyword blocker
-Websites → **Search keyword blocker**: type one or more words (comma separated) → **Block these keywords**.
-
-- **What's blocked:** Google (`.com`, `.co.in`), Bing, DuckDuckGo, Yahoo and YouTube searches that are exactly a keyword or start with it (lower, Title and UPPER case), in Chrome and every browser that accepts the Chromium policy profile. The card shows where it's on. End a word with `*` to also block longer words: `porn*` blocks "pornography". Phrases (`bad word`) and other scripts (Tamil) work.
-- **Limits:** Chrome's rules match only the start of a search, so a keyword in the middle ("best casino") isn't caught; browsers without policy support and in-app search boxes aren't covered. Chrome takes 1000 rules; your blocked sites come first, so with many keywords only some fit (the card says so).
-- **No accessibility service:** older versions also read browsers' and apps' search boxes through an accessibility service. It was removed because banking and payment apps refuse to open while a third-party accessibility service is on. Updating switches it off (and accessibility itself when nothing else uses it).
-- **Private list:** the keywords are hidden; **Show keywords (PIN)** asks for the admin PIN (and two-factor code if on) and shows them until you leave the screen or tap **Hide keywords**.
-- **Removing a keyword:** tap it → filter guard (waiting time and puzzle) → Remove. **Release all** (Danger zone) switches the force-stop protection off.
-
-### Kiosk mode
-1. Apps → tap each app → tick **Allowed in kiosk**.
-2. Dashboard → **Kiosk** tile → **Start**. The phone shows only those apps as tiles; Back is disabled and Home returns to the kiosk screen.
-3. To exit, **long-press the "Apps" title** → PIN → **Exit kiosk mode** / **Open admin panel**.
 
 ---
 
@@ -550,15 +558,16 @@ Websites → **Search keyword blocker**: type one or more words (comma separated
 
 | Problem | Fix |
 |---|---|
-| Remove the MDM completely | App → **Danger zone → Remove Device Owner**, then uninstall normally. |
+| Remove the MDM completely | PC: `adb shell am broadcast -a com.devguard.mdm.RELEASE -n com.devguard.mdm/.AdbReceiver` (§0 E), then uninstall normally. |
 | Forgot the PIN | **Recovery code** (lock screen → Forgot PIN?) or **ADB reset** `adb shell am broadcast -a com.devguard.mdm.RESET_PIN -n com.devguard.mdm/.PinResetReceiver`. Both keep every protection. Step by step in §0 I. |
 | App stuck / must remove it (ADB still on) | `adb shell dpm remove-active-admin com.devguard.mdm/.AdminReceiver` (works only because the app is `testOnly`), then `adb uninstall com.devguard.mdm`. |
-| Stuck in kiosk | Long-press the title + PIN, or the ADB command above. |
 | A bloatware app is needed again | Bloatware → switch ON / Restore, or `adb shell cmd package install-existing <pkg>` |
-| Blocked app needed | Blocked apps → tap → Allow |
+| A blocked social app is needed | PC: `SOCIAL_ALLOW --es pkg <package>` (§0 J) |
+| Snapchat limit must go / change | PC: `SNAPCHAT_LIMIT_OFF` or `SNAPCHAT_LIMIT_ON --ei minutes N` (§0 J) |
+| Internet broken by the DNS filter | PC: `DNS_OFF` (§0 J), or `DNS_SET` with another host |
 | ADB was blocked by the "Developer options" restriction | Turn it off in the app (Restrictions). Without the PIN, only a factory reset helps. |
 
-> **Keep `testOnly="true"` while developing.** It is the ADB escape hatch. Remove it only for a final release (§10.9), knowing that the only way out afterwards is the in-app release or a factory reset.
+> **Keep `testOnly="true"` while developing.** It is the ADB escape hatch. Release builds don't have it; there the way out is `RELEASE` over ADB (or a factory reset).
 
 ---
 
@@ -580,7 +589,6 @@ MDM_App/
 ├── platform-tools/            ← ADB (adb.exe v37 + DLLs), bundled so every command uses .\platform-tools\adb.exe
 ├── tools/
 │   ├── debloat.ps1            ← PC bloatware tool (reads app/src/main/assets/bloat.csv)
-│   ├── background.ps1         ← PC tool: Android Restricted background mode for the Background apps list
 │   ├── release.ps1            ← build release APK (+ publish GitHub release build-<versionCode>)
 │   └── debloat-log.csv        ← created by the script (undo log)
 └── app/
@@ -597,31 +605,27 @@ MDM_App/
         └── java/com/devguard/mdm/
             ├── MainActivity.kt          PIN gate (setup/login) + tile dashboard + danger zone
             ├── AppsActivity.kt          Play Store tiles, install policy, RecyclerView app list, per-app dialog, uninstall
-            ├── BlockListActivity.kt     Always-block list UI
-            ├── WebActivity.kt           Private DNS, blocked sites, Chrome rules UI
+            ├── SocialActivity.kt        Social apps screen (read-only: status, blocked/allowed lists, PC commands)
+            ├── WebActivity.kt           Websites screen (read-only: Private DNS state, lock, fallback, PC commands)
             ├── RestrictionsActivity.kt  Restriction switches (from RESTRICTION_GROUPS)
             ├── BloatActivity.kt         Bloatware tabs + per-app switches
-            ├── KioskActivity.kt         Kiosk home screen (lock task)
             ├── AboutActivity.kt         App info and author
             ├── Mdm.kt                   AdminReceiver, RESTRICTION_GROUPS, Mdm (DevicePolicyManager wrapper), releaseAll()
-            ├── WebFilter.kt             Site-list helpers, presets, onDomainsChanged(), old-VPN cleanup
-            ├── PrivateDns.kt            Private DNS filter: providers, apply(), direct write, lock
+            ├── AdbReceiver.kt           PC-only controls (DUMP-protected broadcasts): social block, Snapchat limit, DNS, release, status
+            ├── SocialBlock.kt           Social media block: built-in list, PC allow/block lists, sweep(), onInstalled()
+            ├── Legacy.kt                One-time cleanup of removed 2.x features on update (Chrome policies, hidden browsers, kiosk, old keys)
+            ├── PrivateDns.kt            Private DNS filter: seed from the phone's stored host, apply(), direct write, enforce() lock
             ├── SmartDns.kt              Falls back to Automatic on networks that block port 853; DoT test
-            ├── ChromePolicy.kt          Chrome enterprise policies, Allow only Chrome
-            ├── Kiosk.kt                 Lock task kiosk start/stop
-            ├── Blocklist.kt             Always-blocked apps
             ├── Approval.kt              Approved-apps-only mode
             ├── Bloat.kt                 BloatCat, bloat.csv loader, app state, ADB command builders
             ├── Services.kt              GuardService (install watcher, network/settings observers), BootReceiver
             ├── Prefs.kt                 SharedPreferences store, PIN + recovery-code hashing, Session (timeout/lockout)
             ├── PinResetReceiver.kt      ADB-only forgotten-PIN reset (protected by DUMP permission)
-            ├── Guard.kt                 Filter guard: puzzle, maths, cooling-off wait (`Guard.require`)
-            ├── AppControl.kt            Force stop (hide/unhide), silent uninstall, no-background list, Restricted-mode ADB commands
+            ├── AppControl.kt            Protected-app check (never pause DeviceGuard, launcher, dialer…), silent uninstall
             ├── Notify.kt                Notification channels + helper; InstallResultReceiver (uninstall/update failures)
             ├── Secrets.kt               Encrypts the two-factor secret (Android Keystore, AES-256-GCM)
-            ├── Holds.kt                 Who wants each app paused/hidden (manual, approval, screen time, Chrome-only, blocklist); applies the combined result
-            ├── ScreenTime.kt            Limits, schedules, temporary unlock, usage queries, engine (evaluate)
-            ├── SearchBlocker.kt         Search keyword list, Chrome rules, force-stop protection
+            ├── Holds.kt                 Who wants each app paused/hidden (manual, approval, screen time, social block); applies the combined result
+            ├── ScreenTime.kt            Limits, schedules, PC-locked Snapchat limit, temporary unlock, usage queries, engine (evaluate)
             ├── ScreenTimeActivity.kt    Screen time screen + schedule editor
             ├── Totp.kt                  Two-factor TOTP (RFC 6238) + QR bitmap helper (zxing)
             ├── DeviceGuardApp.kt        Application: one-time setup at process start (notification channels)
@@ -632,33 +636,36 @@ MDM_App/
             ├── Branding.kt              Organization name, lock screen message, support messages (defaults: Sakthivel J)
             ├── Profile.kt               Policy profile export/import (JSON)
             ├── Updater.kt               GitHub Releases auto-update (silent PackageInstaller install)
-            ├── BackgroundActivity.kt    Background apps screen
             └── Ui.kt                    UI kit: pages, cards, tiles, tabs, switches, dialogs, palette
 ```
 
 ### 9.2 How the pieces fit
 
 ```
-                 ┌──────────── MainActivity (PIN gate → dashboard tiles) ────────────┐
-                 │                                                                    │
-   AppsActivity  WebActivity  RestrictionsActivity  BloatActivity  BlockListActivity  KioskActivity
-        │             │                │                  │                │               │
-        └─────────────┴────────┬───────┴──────────────────┴────────────────┴───────────────┘
-                               ▼
-     WebFilter · PrivateDns · SmartDns · ChromePolicy · Kiosk · Blocklist · Approval (one file each) · Bloat.kt
-                               ▼
-               Mdm.kt  →  android.app.admin.DevicePolicyManager (as Device Owner)
-                               │
+                 ┌────────── MainActivity (PIN gate → dashboard tiles) ──────────┐
+                 │                                                                │
+   AppsActivity  SocialActivity  WebActivity  ScreenTimeActivity  RestrictionsActivity  BloatActivity
+        │             │  (read-only)  │ (read-only)     │                  │                 │
+        └─────────────┴───────────────┴──────┬──────────┴──────────────────┴─────────────────┘
+                                             ▼
+     SocialBlock · ScreenTime · PrivateDns · SmartDns · Approval · Holds · Bloat.kt
+                 ▲                           ▼
+   AdbReceiver ──┘ (PC only)     Mdm.kt  →  android.app.admin.DevicePolicyManager (as Device Owner)
+                                             │
      Prefs.kt (state we must remember)          Services.kt
-     - PIN hash, Session                        - GuardService   : foreground service; PACKAGE_ADDED →
-     - blocked domains / apps
-     - approval + kiosk lists, flags                               Blocklist.onInstalled / Approval.onInstalled
-                                                - BootReceiver   : re-applies baseline, restarts watchers
+     - PIN hash, Session                        - GuardService : foreground service
+     - PC-locked keys (social lists,                PACKAGE_ADDED → SocialBlock.onInstalled / Approval.onInstalled
+       Snapchat limit, DNS host)                    settings observer → PrivateDns.enforce
+     - approved list, schedules, flags              network callback → SmartDns
+                                                    TIME_TICK / SCREEN_ON → ScreenTime.evaluate, enforce
+                                                - BootReceiver : re-applies baseline, restarts watchers
 ```
 
-- **DevicePolicyManager stores most policies itself** (restrictions, hidden/suspended apps, Private DNS, Chrome restrictions, lock task). Screens read the live state from `Mdm` and don't cache it.
-- **Prefs** stores only what DPM doesn't: PIN, lists (domains, blocked apps, approved, kiosk) and feature flags.
-- **GuardService** runs only while it's needed (`GuardService.needed()` = approval mode on, or the blocked list isn't empty). Call `GuardService.refresh(ctx)` after changing either.
+- **DevicePolicyManager stores most policies itself** (restrictions, hidden/suspended apps, Private DNS). Screens read the live state from `Mdm` and don't cache it.
+- **Prefs** stores only what DPM doesn't: PIN, the social allow/block lists, the Snapchat limit, the DNS host, approved apps, schedules and feature flags. The PC-locked keys (`Prefs.ADB_ONLY_KEYS`) are written only by `AdbReceiver` and never exported or imported.
+- **Social apps and Websites screens are read-only.** Their policies change only through `AdbReceiver`, which is exported but protected by `android.permission.DUMP` (granted to the ADB shell, not to apps). Every action except `STATUS` needs Device Owner; the answer goes back as the broadcast's result data (`adb` prints `data="…"`).
+- **GuardService** runs only while it's needed (`GuardService.needed()` = social block on, approval mode, screen time, a DNS filter set, the Wi-Fi fallback active, or auto-update). Call `GuardService.refresh(ctx)` after changing any of them.
+- **Updating from 2.x:** `Mdm.ensureBaseline()` runs `Legacy.cleanup()`, which removes the old Chrome policies, unhides browsers and blocklist apps hidden by removed features (unless another feature still holds them), clears kiosk/lock task and deletes the old settings, once.
 
 ### 9.3 Key components (where to look)
 
@@ -669,11 +676,12 @@ MDM_App/
 | Undo everything | `Mdm.kt` → `releaseAll()` |
 | Auto-switch on blocking networks | `SmartDns.kt` → `SmartDns` (`check`, `enterFallback` = Private DNS → Automatic, `exitFallback`, `bootstrap`, `dotReachable`); network watcher in `GuardService` (`registerDefaultNetworkCallback`). |
 | PIN recovery | `Prefs.kt` → `newRecoveryCode/checkRecovery/clearPin`, `Session.tryRecovery`; `MainActivity` → `forgotPin`, `showRecoveryCode`, `securityMenu`; `PinResetReceiver.kt` (ADB reset) |
-| Private DNS filter | `PrivateDns.kt` → `PrivateDns` (`PROVIDERS`, `apply()`; this does a network check, so run it off the main thread) |
-| Chrome policies | `ChromePolicy.kt` → `ChromePolicy.apply()` (Bundle keys = Chrome enterprise policy names) |
-| Blocked apps | `Blocklist.kt` → `Blocklist` (`PRESETS`, `parse()`, `add()`, `onInstalled()`, `sweep()`) |
+| Private DNS filter | `PrivateDns.kt` → `PrivateDns` (`ensureDefault()` seeds from the phone's stored host once, `apply()` does a network check so run it off the main thread, `enforce()` puts it back) |
+| PC-only commands | `AdbReceiver.kt` → `AdbReceiver` (`onReceive` action switch, `status()`, `command()` builds the copyable command lines); actions listed in `AndroidManifest.xml` |
+| Social media block | `SocialBlock.kt` → `SocialBlock` (`APPS`, `blockedSet()`, `sweep()`, `onInstalled()`, `allow()/block()/setEnabled()`) |
+| Snapchat limit | `ScreenTime.kt` → `setSnapLock()`, `effective()`, `isLocked()`; `evaluate()` fails closed without usage access |
 | Approved-apps mode | `Approval.kt` → `Approval` |
-| Kiosk | `Kiosk.kt` → `Kiosk.start/stop`; manifest alias `.KioskHome` |
+| 2.x cleanup on update | `Legacy.kt` → `Legacy.cleanup()`, `Legacy.KEYS` |
 | Bloat list and logic | `assets/bloat.csv`, `Bloat.kt` |
 | PIN and session | `Prefs.kt` → `Prefs.setPin/checkPin`, `Session` |
 | Page and widget builders | `Ui.kt` |
@@ -718,15 +726,16 @@ It appears automatically on the Restrictions screen, in the dashboard count, and
 ### 10.2 Add or recategorise bloatware
 Edit `app/src/main/assets/bloat.csv` (`package,category,name,note`, where category is `SAFE`, `CAUTION` or `KEEP`). The note may contain commas; the first three fields may not. Both the app and `tools\debloat.ps1` use it. To list the phone's built-in packages: `adb shell pm list packages -s`.
 
-### 10.3 Add a quick-add app to Blocked apps
-`Blocklist.kt → Blocklist.PRESETS`: `"com.example.app" to "Name",`
+### 10.3 Add an app to the social media block list
+`SocialBlock.kt → SocialBlock.APPS`: `"com.example.app" to "Name",`. Never add WhatsApp or Snapchat (a unit test checks that). Installed copies are paused at the next sweep (service start, or any PC change). For one phone only, block it from the PC instead: `SOCIAL_BLOCK --es pkg com.example.app`.
 
-### 10.4 Add a website preset or Private DNS provider
-- Site presets: `WebFilter.kt → WebFilter.PRESET_SOCIAL / PRESET_VIDEO / PRESET_GAMES`. For a new preset, also add a tile in `WebActivity` (Quick add).
-- DNS providers: `PrivateDns.kt → PrivateDns.PROVIDERS` (the host must support DNS-over-TLS on port 853).
+### 10.4 Add a Private DNS provider name
+`PrivateDns.kt → PrivateDns.PROVIDERS` (only names the host on the screens; any DNS-over-TLS host on port 853 works with `DNS_SET`).
 
-### 10.5 Add a Chrome policy
-`ChromePolicy.kt → ChromePolicy.apply()`: add a `Bundle` entry named exactly like the Chrome enterprise policy (see chromeenterprise.google/policies). Add a switch in `WebActivity` with `chromeSwitch(...)` and a key constant in `Prefs`.
+### 10.5 Add a PC-only command
+1. Add the action to `AdbReceiver.onReceive` (check `Mdm(c).isOwner` first, return a one-line answer).
+2. Add the action to the receiver's `<intent-filter>` in `AndroidManifest.xml` too, so the manifest lists every command (the commands are explicit broadcasts with `-n`).
+3. Keep its state keys in `Prefs.ADB_ONLY_KEYS` so profiles can't change it, show it read-only on its screen with `commandRow(...)`, and document it in §0 J.
 
 ### 10.6 Add a new screen
 1. Create `XyzActivity : BaseActivity()` with `onResume { if (!isFinishing) render() }` and `render() = scrollPage("Title", back = true) { card("…") { … } }`.
@@ -781,29 +790,29 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | Gotcha | Explanation / how the code handles it |
 |---|---|
 | **Play Store can't be suspended** | On Google phones `com.android.vending` is the *required package verifier*; Android rejects suspending it (`dumpsys package` → `Verifiers: Required: com.android.vending`). The app offers **Hide** instead. |
-| **No "admin blocked" message in the Play Store** | Needs managed Google Play (EMM), which custom DPCs can't register for, so `Blocklist` uninstalls blocked apps right after install. |
+| **No "admin blocked" message in the Play Store** | Needs managed Google Play (EMM), which custom DPCs can't register for, so `SocialBlock` uninstalls blocked apps right after install. |
 | **Edge-to-edge (target SDK 36)** | Android draws behind the status bar. `setPage()` pads by the system-bar insets and **re-applies them on every re-render**; otherwise the title overlaps the status bar when coming back to a screen. |
 | **Scroll jumping to the top** | Re-rendering builds a new ScrollView. `scrollPage()` copies the old `scrollY` and blocks auto-focus on text fields. The Apps RecyclerView updates only the changed row. |
 | **`setGlobalPrivateDnsModeSpecifiedHost` blocks** | It tests the host over the network, so it's called on a background thread. |
 | **System calls are slow on the main thread** | Each DPM/PackageManager call crosses into the system process. The dashboard, Restrictions page and Apps rows read each value once per render; loops over all ~400 packages (Apps status, export, release) run in `inBackground` (P-01). |
 | **Maven Central blocked on the development network** | `repo.maven.apache.org` answers 404 (Cloudflare, `Retry-After`). `settings.gradle.kts` lists Google's mirror (`maven-central.storage-download.googleapis.com/maven2`) before `mavenCentral()` for plugins and libraries. |
 | **Implicit broadcasts** | `PACKAGE_ADDED` can't be received by a manifest receiver, so `GuardService` (foreground, `specialUse`) registers it at runtime. |
-| **"Unaffiliated users" error (Private DNS filter)** | Phone-wide policies such as Private DNS need **every user to be affiliated** with the Device Owner. Private Space can never be affiliated (Android doesn't allow an admin inside it), so the app can't set Private DNS while it exists. **Workarounds that keep Private Space:** (1) set Private DNS **from the PC** (see *Websites → Private Space on the phone* in §7), whole phone; (2) Chrome rules (Chrome only). Check users with `adb shell pm list users`. |
+| **"Unaffiliated users" error (Private DNS filter)** | Phone-wide policies such as Private DNS need **every user to be affiliated** with the Device Owner. Private Space can never be affiliated (Android doesn't allow an admin inside it), so the app can't set Private DNS while it exists. **Workaround that keeps Private Space:** grant `WRITE_SECURE_SETTINGS` (§0 B step 4); DeviceGuard then writes Private DNS directly instead of through the Device Owner API. Check users with `adb shell pm list users`. |
 | **vivo ignores "Lock Private DNS"** | The restriction is applied (`dumpsys device_policy` shows `disallow_config_private_dns = true`), but vivo's custom Private DNS screen doesn't check it. Fix: `WRITE_SECURE_SETTINGS` granted over ADB. `GuardService` watches `private_dns_mode`/`private_dns_specifier` with a `ContentObserver` and restores the chosen host (`PrivateDns.enforce`). |
-| **"Lock Private DNS" also blocks DeviceGuard** | While `DISALLOW_CONFIG_PRIVATE_DNS` is on, Android's SettingsProvider **silently ignores** writes to `private_dns_*` from every app and from `adb shell settings put` (only the system Settings app is exempt, which is how vivo Settings can switch it off). `PrivateDns.write()` lifts the restriction for a moment, writes, reads it back to check, and re-applies it. To change Private DNS from the PC, first turn the lock off in the app. |
+| **"Lock Private DNS" also blocks DeviceGuard** | While `DISALLOW_CONFIG_PRIVATE_DNS` is on, Android's SettingsProvider **silently ignores** writes to `private_dns_*` from every app and from `adb shell settings put` (only the system Settings app is exempt, which is how vivo Settings can switch it off). `PrivateDns.write()` lifts the restriction for a moment, writes, reads it back to check, and re-applies it. To change Private DNS from the PC use `DNS_SET` / `DNS_OFF` (§0 J), not `settings put`. |
 | **Secrets are encrypted** | The two-factor secret is stored as `enc1:…` (AES-256-GCM, key in the Android Keystore, never exportable). Read/write them only through `Secrets.get` / `Secrets.put`. Wiping the app's data deletes the Keystore key, so these must be entered again. Profile export never includes them. |
-| **One paused/hidden flag, many features** | Android has a single suspended flag and a single hidden flag per app, but manual Apps controls, Approved apps only, Screen time, Allow only Chrome and Blocked apps all use them. `Holds.kt` keeps one list per feature; an app stays paused/hidden while any list has it. Always change pause/hide through `Holds.set(...)`, never `Mdm.setSuspended/setHidden` directly (force stop's brief hide/unhide is the one exception). |
+| **One paused/hidden flag, many features** | Android has a single suspended flag and a single hidden flag per app, but manual Apps controls, Approved apps only, Screen time and the social media block all use them. `Holds.kt` keeps one list per feature; an app stays paused/hidden while any list has it. Always change pause/hide through `Holds.set(...)`, never `Mdm.setSuspended/setHidden` directly. |
+| **Unhiding an app looks like an install** | Android sends `PACKAGE_ADDED` when a hidden app is unhidden. `Holds` notes each unhide (`noteUnhide`, 10 s window) and `SocialBlock.onInstalled` pauses such an app instead of uninstalling it. |
+| **PC-only broadcasts** | `AdbReceiver` is exported with `android:permission="android.permission.DUMP"`: the ADB shell holds DUMP, normal apps can't get it. Use an explicit component (`-n com.devguard.mdm/.AdbReceiver`). Work runs on a background thread with `goAsync()`, so the answer may take a second (DNS_SET tests the host). |
 | **Networks that block port 853** | Strict Private DNS has no fallback, so the internet dies. `SmartDns` tests 853 with bootstrap IPs (no DNS needed) and switches Private DNS to Automatic on that network. The earlier VPN/DoH backup was removed because many apps failed to open through the VPN. |
-| **No Device Owner API for force stop or background restriction** | Force stop = `setApplicationHidden(true)` then `false` (hiding kills the app). `GuardService` ignores the resulting "package added" broadcast (`AppControl.isIgnored`). Android's Restricted mode (`RUN_ANY_IN_BACKGROUND` appop + `restricted` standby bucket) is ADB-only, so the app builds the commands. Reading the state needs the `GET_APP_OPS_STATS` grant. Check on each launcher that hide/unhide keeps the home-screen icon in place. |
 | **testOnly per build type** | The manifest uses `android:testOnly="${testOnly}"`: `true` for debug (ADB escape hatch), `false` for release (needed for QR provisioning and auto-update, because Android refuses to install testOnly APKs there). |
-| **Usage access is ADB/Settings only** | Device Owner can't grant itself usage access: `appops set com.devguard.mdm GET_USAGE_STATS allow` (one-time). |
+| **Usage access is ADB/Settings only** | Device Owner can't grant itself usage access: `appops set com.devguard.mdm GET_USAGE_STATS allow` (one-time). Without it the Snapchat limit fails closed (Snapchat stays paused). |
 | **Public GitHub repo** | The auto-updater and QR provisioning download releases without a token. Publishing (`tools\release.ps1 -Upload`) still needs your write token, kept on the PC; a release can't install on the phone unless it's signed with your keystore. |
-| **Payment apps vs accessibility** | Banking and payment apps refuse to open while a third-party accessibility service is on, so DeviceGuard has none. Without it, keyword blocking is limited to Chrome's `URLBlocklist`, which matches only the start of a search. |
-| **Chrome rules only work in Chrome** | Other browsers ignore Chrome policies, so **Allow only Chrome** hides other browsers (`ChromePolicy.setChromeOnly`) and `GuardService` hides newly installed ones (`ChromePolicy.isBrowser` = handles any `http` link). |
+| **Payment apps vs accessibility** | Banking and payment apps refuse to open while a third-party accessibility service is on, so DeviceGuard has none (and removes an old one on update). |
 | **Duplicate ADB device entries** | Wireless debugging can list the phone twice; use `adb -s <serial>`. |
 | **vivo account / App Clone / Private Space** | These count as accounts/users and block `set-device-owner`. Skip them in setup. |
 | **vivo "Install via USB"** | Needed for `adb install` on vivo. |
-| **System apps can't be uninstalled** | `Blocklist` and Bloatware **hide** them instead; full removal for user 0 is ADB-only (`pm uninstall -k --user 0`). |
+| **System apps can't be uninstalled** | The social media block **pauses** them and Bloatware **hides** them instead; full removal for user 0 is ADB-only (`pm uninstall -k --user 0`). |
 
 ---
 
@@ -824,9 +833,11 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | `INSTALL_FAILED_TEST_ONLY` | Use `adb install -t`. |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | Different signing key. Restore `deviceguard.keystore` + `keystore.properties` from your backup (§10.9). Don't uninstall the app. |
 | Install blocked | Turn off **Block all installs** in the app. |
-| Choose filter → "unaffiliated users" | Private Space / App Clone exists. Keep it and set Private DNS from the PC (§7 Websites). |
-| Blocked site still opens | Close and reopen the browser (DNS cache). Check Websites → filter "Current". |
-| Chrome rules not applied | Force-stop Chrome and check `chrome://policy`. |
+| `DNS_SET` → "unaffiliated users" | Private Space / App Clone exists. Grant `WRITE_SECURE_SETTINGS` (§0 B step 4) and run `DNS_SET` again. |
+| Site still opens | Close and reopen the browser (DNS cache). Check Websites → "Android is using now"; on a Wi-Fi that blocks port 853 the filter is paused by the fallback. |
+| `am broadcast` prints `result=0` and no `data=` | Wrong receiver name (case-sensitive) or an old build without `AdbReceiver`. A wrong action answers `data="Unknown command"`. Copy the command from the app screen. |
+| Answer "DeviceGuard is not Device Owner…" | Nothing was changed. Set it up again (§0 B). `STATUS` works anyway. |
+| Snapchat is paused before 10 minutes | Usage access is missing (`STATUS` shows `usage access: no`): grant it (§0 B step 4). |
 | Gradle can't find SDK | Fix `sdk.dir` in `local.properties`. |
 | `JAVA_HOME` errors | `$env:JAVA_HOME = "C:\Program Files\Java\jdk-21.0.12.1"` |
 
@@ -834,8 +845,9 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 
 ## 13. Known limitations
 
-- Website blocking is DNS-based: apps with their own DNS-over-HTTPS or hard-coded IPs can get around it.
-- Blocked apps are removed *after* installing (Play Store still shows Install).
+- Website blocking is DNS-based (Private DNS only): apps with their own DNS-over-HTTPS or hard-coded IPs can get around it, and on a Wi-Fi where the fallback is active nothing filters.
+- Blocked social apps are removed *after* installing (Play Store still shows Install). The block goes by package name: a renamed copy or an app not on the list isn't caught until it's blocked from the PC.
+- The PC-locked policies need a PC with ADB to change. If USB debugging is blocked or turned off on the phone, they can't be changed until it's on again.
 - Management happens on the phone only; there's no remote console yet.
 - vivo battery management can delay the install watcher after a reboot. It catches up via the boot sweep and when the panel is opened.
 
@@ -892,5 +904,6 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | 2026-11-26 | **Keyword blocker: submit-only, word-only, Play Store excluded.** Nothing is done while the keyboard is open; a submitted search is re-run without the blocked word (browsers: same site's search URL; apps: word removed from the box and searched again). A small typo no longer clears the whole box: only the blocked word is removed, punctuation tidied. The Play Store is no longer touched by the keyword or site blocker. |
 | 2026-11-26 | **Accessibility service removed:** the payment app wouldn't open while DeviceGuard's search blocker (an accessibility service) was on. The service, its auto re-enable and the in-app / other-browser search and site blocking are gone; updating switches it off. Keywords and blocked sites stay, enforced through the Chrome policy profile (searches made of or starting with a keyword); force-stop protection kept. |
 | 2026-11-26 | **v2.2 release (build 4):** published as GitHub release `build-4` for other devices: accessibility service removed (payment apps open again), keyword blocker through Chrome policy only, Play Store left alone. |
+| 2026-12-13 | **v3.0 (build 5): PC-locked policies.** **Social media block:** every app on a built-in list of ~40 social apps is uninstalled on install or paused if already there; WhatsApp and Snapchat allowed; allow/block one app or turn the block off only over ADB. **Snapchat limit** locked to 10 min/day (fails closed without usage access), changed only over ADB. **Websites** keeps only Private DNS: seeded from the host already stored on the phone, changed only over ADB (`DNS_SET` / `DNS_OFF`), Wi-Fi fallback switch over ADB. New `AdbReceiver` (DUMP-protected) with `STATUS`; **Remove Device Owner** moved to the PC (`RELEASE`). **Removed:** kiosk, Blocked apps, blocked-site list and presets, search keyword blocker, Chrome rules, Allow only Chrome, filter guard, Background apps (force stop / no background running) and `tools\background.ps1`, websites in schedules. On update, `Legacy.cleanup` clears their leftovers once. |
 
 © Sakthivel J

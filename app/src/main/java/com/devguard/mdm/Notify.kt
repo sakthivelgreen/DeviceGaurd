@@ -14,7 +14,7 @@ import androidx.core.content.IntentCompat
 /** Notification channels used by the app (one place, so names and importance stay consistent). */
 enum class Channel(val id: String, val title: String, val importance: Int) {
     GUARD("guard", "Device protection", NotificationManager.IMPORTANCE_LOW),
-    BLOCKED("blocked", "Blocked apps", NotificationManager.IMPORTANCE_HIGH),
+    BLOCKED("blocked", "Blocked social media apps", NotificationManager.IMPORTANCE_HIGH),
     APPROVALS("approvals", "App approvals", NotificationManager.IMPORTANCE_DEFAULT),
     SCREEN_TIME("screentime", "Screen time", NotificationManager.IMPORTANCE_DEFAULT),
     NETWORK("smartdns", "Network filter", NotificationManager.IMPORTANCE_LOW),
@@ -70,7 +70,7 @@ class InstallResultReceiver : BroadcastReceiver() {
             }
             else -> {
                 val msg = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)?.takeIf { it.isNotBlank() } ?: "status $status"
-                val title = if (what == UPDATE) "DeviceGuard update failed" else "Couldn't uninstall ${Blocklist.label(c, pkg)}"
+                val title = if (what == UPDATE) "DeviceGuard update failed" else "Couldn't uninstall ${SocialBlock.label(c, pkg)}"
                 Notify.post(c, Channel.RESULTS, ("res$what$pkg").hashCode(), title, "Android said: $msg")
             }
         }
