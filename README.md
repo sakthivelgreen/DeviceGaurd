@@ -4,9 +4,9 @@
 **Package:** `com.devguard.mdm` · **Version:** 3.0 (versionCode 5) · **Min Android:** 10 (API 29) · **Target/Compile:** Android 16 (API 36)
 **Language:** Kotlin · **UI:** Android Views built in code (no XML layouts) with Material 3 components
 
-DeviceGuard MDM is a single-phone Mobile Device Management app. It runs as Android **Device Owner**, which lets it block social media apps, limit Snapchat, force a Private DNS website filter, control the Play Store and apps, lock down device settings and clean up bloatware. You manage the phone behind an admin PIN; no server is needed.
+DeviceGuard MDM is a single-phone Mobile Device Management app. It runs as Android **Device Owner**, which lets it block social media apps, put locked daily limits on apps, force a Private DNS website filter, control the Play Store and apps, lock down device settings and clean up bloatware. You manage the phone behind an admin PIN; no server is needed.
 
-**PC-locked policies (3.0):** the **social media block** (every social app except WhatsApp and Snapchat), the **Snapchat daily limit** (10 minutes) and the **Private DNS filter** can't be changed in the app at all, not even with the PIN. Only ADB commands from a PC change them (§0 J).
+**PC-locked policies (3.0):** the **social media block** (every social app except WhatsApp and Snapchat) and the **Private DNS filter** can't be changed in the app at all, not even with the PIN. **Daily app limits (3.1)** are set in the app, but once set the app can only make them stricter: removing a limit, raising it or giving extra time needs the PC. Only ADB commands from a PC do that (§0 J); **DeviceGuard Desktop** (`D:\TV_CLEANUP\MDM_Desktop`) runs them from a window.
 
 **Known issues and planned fixes:** kept locally in `ISSUES.md` (not in git; reference the issue ID, e.g. `B-01`, in commit messages)
 
@@ -76,13 +76,13 @@ Good for previewing the UI on any phone. Controls stay disabled ("Setup needed")
 4. Two one-time grants (they survive app updates with `install -r`, but have to be run again after an uninstall or reset):
    ```powershell
    & $adb shell pm grant com.devguard.mdm android.permission.WRITE_SECURE_SETTINGS   # Private DNS: instant put-back + Wi-Fi fallback
-   & $adb shell appops set com.devguard.mdm GET_USAGE_STATS allow                   # Screen time: REQUIRED for the Snapchat limit
+   & $adb shell appops set com.devguard.mdm GET_USAGE_STATS allow                   # Screen time: REQUIRED for daily limits
    ```
-   Without usage access the Snapchat limit can't be counted, so **Snapchat stays paused** until it's given (fail closed). Usage access can also be turned on in Settings → Usage access → DeviceGuard.
+   Without usage access the daily limits can't be counted, so **apps with a limit stay paused** until it's given (fail closed). Usage access can also be turned on in Settings → Usage access → DeviceGuard.
    Without `WRITE_SECURE_SETTINGS` the Private DNS lock still works through the Device Owner API (put back within about a minute), but the Wi-Fi fallback (§7 Websites) is off.
 5. On the phone: open **DeviceGuard MDM** → create the **admin PIN**. The dashboard card turns blue: **"Device protected"**.
 6. Now sign in to Google and other accounts and reinstall your apps, before turning on account/install restrictions.
-7. The PC-locked policies are already on: social media block, Snapchat 10 min/day, Private DNS = the host stored on the phone (or AdGuard Family). Check them with `STATUS` (§0 J).
+7. The PC-locked policies are already on: social media block, Private DNS = the host stored on the phone (or AdGuard Family). Check them with `STATUS` (§0 J).
 
 If step 2 fails, see §12 (errors such as *already some accounts* or *several users*).
 
@@ -104,7 +104,7 @@ cd D:\TV_CLEANUP\MDM_App; .\gradlew.bat assembleDebug
 
 ### E. Remove Device Owner (keep the app installed)
 Since 3.0 this is **PC-only**, like the other locked policies (otherwise the PIN alone would undo all of them). The in-app **Danger zone → Remove Device Owner (from the PC)** only shows the command. Pick one:
-- **Release everything (recommended, any build):** undoes every restriction, unpauses and unhides apps, turns the social media block, Snapchat limit and Private DNS filter off, then gives up ownership.
+- **Release everything (recommended, any build):** undoes every restriction, unpauses and unhides apps, turns the social media block and Private DNS filter off (daily limits stop with Device Owner), then gives up ownership.
   ```powershell
   & $adb shell am broadcast -a com.devguard.mdm.RELEASE -n com.devguard.mdm/.AdbReceiver
   # → data="Device Owner removed: every policy was released. DeviceGuard can now be uninstalled."
@@ -170,9 +170,9 @@ Then open DeviceGuard on the phone → **Create admin PIN** → set a new PIN �
 
 Security: the ADB reset only accepts the ADB shell (the receiver requires the `DUMP` permission), so other apps can't trigger it. Wrong answers: after 5 wrong answers (PIN, recovery code or two-factor code, counted together) each further wrong answer waits 30 s, 1 min, 2 min … up to 1 hour; closing the app doesn't reset it.
 
-### J. PC-only controls (ADB): social media, Snapchat, Private DNS
+### J. PC-only controls (ADB): social media, daily limits, Private DNS
 
-The **social media block**, the **Snapchat limit** and the **Private DNS filter** can't be changed on the phone (no switch, no PIN, not by a profile import). They change only with these commands. They are broadcasts to `.AdbReceiver`, which requires the `DUMP` permission: only the ADB shell (and the system) holds it, so other apps on the phone can't send them. USB debugging must be on and this PC allowed. The phone answers on the last line as `data="…"`.
+The **social media block** and the **Private DNS filter** can't be changed on the phone (no switch, no PIN, not by a profile import). **Daily limits** are added in the app (Screen time) and can only be made stricter there; removing, raising or extending them needs these commands. Neither goes into a profile export or import. They are broadcasts to `.AdbReceiver`, which requires the `DUMP` permission: only the ADB shell (and the system) holds it, so other apps on the phone can't send them. USB debugging must be on and this PC allowed. The phone answers on the last line as `data="…"`.
 
 ```powershell
 $adb = ".\platform-tools\adb.exe"
@@ -193,12 +193,13 @@ $r   = "com.devguard.mdm/.AdbReceiver"
 ```
 An app that's installed when it gets blocked is **paused** (data kept); a blocked app that gets **installed** is removed at once.
 
-**Snapchat daily limit** (on by default, 10 minutes a day, resets at midnight):
+**Daily app limits** (3.1; set in the app under Screen time; reset at midnight). `STATUS` lists each limit with its package name:
 ```powershell
-& $adb shell am broadcast -a com.devguard.mdm.SNAPCHAT_LIMIT_OFF -n $r                  # DISABLE (unlock) the limit
-& $adb shell am broadcast -a com.devguard.mdm.SNAPCHAT_LIMIT_ON  -n $r                  # ENABLE again (keeps the last minutes, default 10)
-& $adb shell am broadcast -a com.devguard.mdm.SNAPCHAT_LIMIT_ON  -n $r --ei minutes 20  # ENABLE with another limit (1–1440)
+& $adb shell am broadcast -a com.devguard.mdm.LIMIT_REMOVE -n $r --es pkg com.google.android.youtube                 # REMOVE a limit
+& $adb shell am broadcast -a com.devguard.mdm.LIMIT_SET    -n $r --es pkg com.google.android.youtube --ei minutes 90  # SET / RAISE / lower (1–1440)
+& $adb shell am broadcast -a com.devguard.mdm.LIMIT_EXTRA  -n $r --es pkg com.google.android.youtube --ei minutes 30  # EXTRA TIME today
 ```
+The Snapchat limit of 3.0 is gone: Snapchat has no limit unless you add one.
 
 **Private DNS filter** (on by default: the host that was stored on the phone, otherwise AdGuard Family):
 ```powershell
@@ -220,22 +221,24 @@ An app that's installed when it gets blocked is **paused** (data kept); a blocke
 |---|---|---|
 | Social media block (all) | `SOCIAL_BLOCK_ON` | `SOCIAL_BLOCK_OFF` |
 | One app | `SOCIAL_BLOCK --es pkg <package>` | `SOCIAL_ALLOW --es pkg <package>` |
-| Snapchat limit | `SNAPCHAT_LIMIT_ON [--ei minutes N]` | `SNAPCHAT_LIMIT_OFF` |
+| Daily limit (one app) | app, or `LIMIT_SET --es pkg <package> --ei minutes N` | `LIMIT_REMOVE --es pkg <package>` |
 | Private DNS filter | `DNS_SET --es host <host>` | `DNS_OFF` |
 | Wi-Fi fallback | `DNS_FALLBACK_ON` | `DNS_FALLBACK_OFF` |
 | Device Owner | `dpm set-device-owner` (§0 B) | `RELEASE` |
 
 Example `STATUS` answer:
 ```
-Broadcast completed: result=0, data="DeviceGuard 3.0 (5) · Device Owner: yes
+Broadcast completed: result=0, data="DeviceGuard 3.1 (6) · Device Owner: yes
 Social media block: ON · allowed: WhatsApp, Snapchat
   blocked apps on the phone (paused): LinkedIn, Telegram
-Snapchat limit: ON · 10 min/day · used today: 3 min · usage access: yes
+Daily limits: 2 · usage access: yes
+  com.google.android.youtube (YouTube): 60 min/day · used today: 1 h 2 min · paused
+  com.snapchat.android (Snapchat): 30 min/day · used today: 12 min
 Private DNS: family.adguard-dns.com (locked) · Android now: family.adguard-dns.com · fallback: ON · WRITE_SECURE_SETTINGS: yes"
 ```
 - Not Device Owner → every command except `STATUS` answers `DeviceGuard is not Device Owner, so nothing was changed.`
 - With **Restrictions → Block Developer options & USB debugging** on, ADB is cut off, so these policies can't be changed until that switch is turned off in the app.
-- No `data=` in the answer: see §12.
+- No `data=` in the answer: see §12. Usually the phone (vivo and others) froze DeviceGuard in the background and held the broadcast: open DeviceGuard on the phone and send it again (DeviceGuard Desktop does this by itself).
 
 ---
 
@@ -243,16 +246,16 @@ Private DNS: family.adguard-dns.com (locked) · Android now: family.adguard-dns.
 
 | Area | What you can do |
 |---|---|
-| **Dashboard** | Gradient status card (protected / setup needed) with pills (social block, Snapchat limit, DNS, restriction count) and rounded square tiles in 3 columns. **Manage:** Apps, Social apps, Websites, Screen time, Restrictions, Bloatware, Settings. **Quick actions:** Lock now, Reboot, Lock panel. **Danger zone** button. |
+| **Dashboard** | Gradient status card (protected / setup needed) with pills (social block, app limits, DNS, restriction count) and rounded square tiles in 3 columns. **Manage:** Apps, Social apps, Websites, Screen time, Restrictions, Bloatware, Settings. **Quick actions:** Lock now, Reboot, Lock panel. **Danger zone** button. |
 | **Social media block** 🔒 | Every social media app on the built-in list (Instagram, Facebook, Messenger, Threads, X, TikTok, Reddit, Pinterest, LinkedIn, Discord, Telegram, ShareChat, Moj, Josh…) is blocked; **WhatsApp and Snapchat are allowed**. A blocked app that gets installed is **uninstalled at once**; one that was already on the phone is **paused** (data kept). Changed **only over ADB** (§0 J). |
-| **Snapchat limit** 🔒 | Snapchat gets **10 minutes a day** (paused until midnight after that). No extra time, no change in the app; only ADB turns it off or changes the minutes. |
+| **Daily limits** 🔒 | Set a daily limit for any app in Screen time (paused until midnight after that). In the app a limit can only be added or made shorter; only ADB removes or raises it or gives extra time. |
 | **Website filter** 🔒 | Private DNS forced to a filtering resolver and locked; the host stored on the phone is used (AdGuard Family if none). Wi-Fi fallback for networks that block port 853. Changed **only over ADB**. |
 | **Play Store** | **Allow** or **Hide** (icon removed, can't open). *Suspend is not possible on this phone: the Play Store is Android's required package verifier, which Android never lets anyone pause. The app explains this and offers Hide.* |
 | **Install control** | **Approved apps only**: new installs are paused until you approve them (apps installed while the admin panel is unlocked are approved automatically). **Block all installs**: nothing can be installed, including over ADB. |
 | **Per-app control** | For any app: Hidden, Suspended, Block uninstall, Approved, plus silent **Uninstall** for user-installed apps and per-app permissions. |
 | **Device restrictions** | Camera, screenshots, factory reset, safe mode, add users, accounts, app settings, developer options/ADB, installs/uninstalls, sideloading, Wi-Fi, mobile network, hotspot, Bluetooth, VPN, USB file transfer, SD card, date/time, location, calls, SMS. (The Private DNS lock follows the filter automatically.) |
 | **Bloatware** | Every built-in app rated **Safe / Caution / Keep / Unknown** in 2×2 tabs. **Per-app on/off switch**, restore, and copyable ADB "remove completely" command. PC script `tools\debloat.ps1` for bulk list/disable/remove/restore with an undo log. |
-| **Screen time** | **Daily app limits** (app paused until midnight), **schedules** (pause apps at set times, e.g. study or bedtime), **temporary unlock** (+15/30/60 min, not for the locked Snapchat limit), **usage dashboard** (today + last 7 days). Needs one-time Usage access. |
+| **Screen time** | **Daily app limits** (app paused until midnight), **schedules** (pause apps at set times, e.g. study or bedtime), **temporary unlock** (+15/30/60 min, only for apps without a daily limit), **usage dashboard** (today + last 7 days). Needs one-time Usage access. |
 | **Two-factor unlock** | PIN + 6-digit code from Zoho OneAuth or Google Authenticator (TOTP, offline). |
 | **App permissions** | Per app and per permission group: let the user decide / always allow / always deny (location, camera, microphone, contacts, SMS…). |
 | **Wi-Fi allowlist** | Only the listed Wi-Fi networks can be joined (Android 13+). |
@@ -437,7 +440,7 @@ Open **DeviceGuard MDM** and enter the PIN. The session locks after 5 minutes of
 - Resetting the PIN never turns any protection off.
 
 ### Dashboard
-- **Status card:** blue "Device protected" when Device Owner, orange "Setup needed" otherwise. Pills show the social media block, the Snapchat limit, the DNS filter and the active restriction count.
+- **Status card:** blue "Device protected" when Device Owner, orange "Setup needed" otherwise. Pills show the social media block, the number of app limits, the DNS filter and the active restriction count.
 - **Manage tiles:** Apps · Social apps · Websites · Screen time · Restrictions · Bloatware · Settings. 🔒 on a tile = PC-locked policy.
 - **Quick actions:** Lock now · Reboot · Lock panel
 - **Danger zone** (red button): Remove Device Owner (shows the PC command, §0 E) · Factory reset (type `WIPE`)
@@ -447,7 +450,7 @@ Open **DeviceGuard MDM** and enter the PIN. The session locks after 5 minutes of
 - **Approved apps only:** everything installed when you switch it on counts as approved. Later installs are paused, and you approve them by tapping the app and ticking **Approved**. Apps you install within 5 minutes of entering the PIN are approved automatically.
 - **Block all installs:** blocks every install.
 - **Tap an app** for checkboxes: Hidden, Suspended, Block uninstall, Approved. **Actions…** → Permissions…, plus **Uninstall** (silent) for user apps or a link to **Bloatware** for system apps.
-- Row tags: HIDDEN, SUSPENDED, NO-UNINSTALL, **SOCIAL-BLOCKED** (paused by the social media block), **LIMIT-LOCKED** (Snapchat's PC-locked limit), UNAPPROVED, system. Unticking *Suspended* on a social-blocked app only removes your own pause; the app says "Still paused by: Social media block".
+- Row tags: HIDDEN, SUSPENDED, NO-UNINSTALL, **SOCIAL-BLOCKED** (paused by the social media block), **LIMIT-LOCKED** (has a daily limit, which only the PC removes), UNAPPROVED, system. Unticking *Suspended* on a social-blocked app only removes your own pause; the app says "Still paused by: Social media block".
 - **Show system apps** includes built-in apps.
 
 ### Social apps (PC-locked)
@@ -521,13 +524,12 @@ Bulk actions are allowed only for SAFE or CAUTION. Every change is logged in `to
 
 ### Screen time
 Dashboard → **Screen time**. Needs Usage access (one-time, see §0 B); schedules work without it.
-- **Snapchat limit 🔒 (PC-locked):** Snapchat gets **10 minutes a day** by default. When it's used up, Snapchat is **paused until midnight**. The card shows the limit and today's use; tapping Snapchat anywhere only explains how to change it from the PC. It can't be changed, removed or extended in the app (no extra time). `SNAPCHAT_LIMIT_OFF` / `SNAPCHAT_LIMIT_ON [--ei minutes N]` (§0 J). **Without usage access Snapchat stays paused** (the time can't be counted, so it fails closed).
 - **Today:** time per app with a progress bar against its limit; ⛔ = paused.
-- **Daily limits:** *Add a daily limit* → pick an app → 15 min … 4 h. When the limit is reached the app is **paused until midnight** (Android's "app paused" screen) and a notification says why. Snapchat's locked limit is shown with 🔒.
-- **Extra time:** tap an app → *Allow 15/30 more minutes / 1 more hour*. It runs even if a limit or schedule blocks it (not for the locked Snapchat limit).
+- **Daily limits 🔒 (PC-locked, 3.1):** *Add a daily limit* → pick an app → 15 min … 4 h (you confirm once). When the limit is reached the app is **paused until midnight** (Android's "app paused" screen) and a notification says why. Once set, a limit can only be **made shorter** in the app (tap it → *Make the limit shorter…*). **Removing it, raising it or extra time needs the PC:** `LIMIT_REMOVE` / `LIMIT_SET` / `LIMIT_EXTRA` (§0 J, or DeviceGuard Desktop → Time limits); tapping a limited app shows the commands. **Without usage access every limited app stays paused** (the time can't be counted, so it fails closed).
+- **Extra time:** tap an app without a daily limit (e.g. one paused by a schedule) → *Allow 15/30 more minutes / 1 more hour*. For an app with a daily limit only the PC gives extra time.
 - **Schedules:** *Add a schedule* → name, days, start and end time (overnight works, e.g. 22:00–06:00), apps to pause. Switch a schedule on/off, or tap *Edit* to change or delete it. (Websites in schedules were removed with the Chrome rules; old schedules keep their apps.)
 - **Last 7 days:** total per day and the most-used apps of the week.
-- **Automatic date & time stays on** while screen time has limits or schedules (always, while the Snapchat limit is on): limits count by the clock, so changing the date would reset them. If it's turned off, DeviceGuard turns it back on within seconds and shows a notification.
+- **Automatic date & time stays on** while screen time has limits or schedules: limits count by the clock, so changing the date would reset them. If it's turned off, DeviceGuard turns it back on within seconds and shows a notification.
 - Checked every minute while the screen is on, and on screen on. Apps paused by another feature (approved-apps mode) stay paused. Protected apps (launcher, keyboard, SMS, phone, core system) can't be limited.
 
 ### App permissions
@@ -548,7 +550,7 @@ Dashboard → **Settings**:
   | Message when something is blocked | Blocked by Sakthivel J | Pop-up when a blocked setting is tapped |
   | Device admin info | This phone is managed by Sakthivel J with DeviceGuard MDM. | Settings → Security → Device admin apps |
   Android always shows that a Device Owner manages the phone. Only these texts can change. They're applied at every start, after updates and after a profile import; lock screen changes show after the screen turns off and on.
-- **Backup & restore profile:** *Export profile…* saves a `deviceguard-profile-YYYYMMDD.json` (restrictions, your hidden/suspended/uninstall-blocked apps, screen-time limits and schedules, Wi-Fi list, update policy, branding). *Import profile…* applies one. PIN, recovery code, authenticator secret and tokens are never exported, and the **PC-locked policies** (social media block, Snapchat limit, Private DNS) are neither exported nor imported, so a profile can't change them. Settings of removed 2.x features in an old profile are ignored.
+- **Backup & restore profile:** *Export profile…* saves a `deviceguard-profile-YYYYMMDD.json` (restrictions, your hidden/suspended/uninstall-blocked apps, screen-time limits and schedules, Wi-Fi list, update policy, branding). *Import profile…* applies one. PIN, recovery code, authenticator secret and tokens are never exported, and the **PC-locked policies** (social media block, daily limits, Private DNS) are neither exported nor imported, so a profile can't change them. Settings of removed 2.x features in an old profile are ignored.
 - **Set up another phone (QR code):** the APK link is filled in with the newest GitHub release (`https://github.com/sakthivelgreen/DeviceGaurd/releases/latest/download/DeviceGuard.apk`); add Wi-Fi if needed, then *Show QR*. On the new phone: welcome screen → tap 6 times → scan. Android downloads DeviceGuard, checks its signature and makes it Device Owner. Then set the PIN and import your profile. The QR code carries this app's signing-key fingerprint, so only your APK is accepted.
 - **App updates:** repository (default `sakthivelgreen/DeviceGaurd`, public, so no token). The check uses github.com's `releases/latest` redirect, not GitHub's API (which allows only 60 calls an hour per network); only APKs signed with this app's key, newer than the installed version and matching the `build-<versionCode>` tag are installed. *Check for updates now*, or turn on *Check daily (auto-install)*. Updates install silently as Device Owner. Debug builds never install a release (the development phone keeps its ADB escape hatch).
 
@@ -563,7 +565,7 @@ Dashboard → **Settings**:
 | App stuck / must remove it (ADB still on) | `adb shell dpm remove-active-admin com.devguard.mdm/.AdminReceiver` (works only because the app is `testOnly`), then `adb uninstall com.devguard.mdm`. |
 | A bloatware app is needed again | Bloatware → switch ON / Restore, or `adb shell cmd package install-existing <pkg>` |
 | A blocked social app is needed | PC: `SOCIAL_ALLOW --es pkg <package>` (§0 J) |
-| Snapchat limit must go / change | PC: `SNAPCHAT_LIMIT_OFF` or `SNAPCHAT_LIMIT_ON --ei minutes N` (§0 J) |
+| A daily limit must go / be raised | PC: `LIMIT_REMOVE --es pkg <package>` or `LIMIT_SET --es pkg <package> --ei minutes N` (§0 J), or DeviceGuard Desktop → Time limits |
 | Internet broken by the DNS filter | PC: `DNS_OFF` (§0 J), or `DNS_SET` with another host |
 | ADB was blocked by the "Developer options" restriction | Turn it off in the app (Restrictions). Without the PIN, only a factory reset helps. |
 
@@ -611,7 +613,7 @@ MDM_App/
             ├── BloatActivity.kt         Bloatware tabs + per-app switches
             ├── AboutActivity.kt         App info and author
             ├── Mdm.kt                   AdminReceiver, RESTRICTION_GROUPS, Mdm (DevicePolicyManager wrapper), releaseAll()
-            ├── AdbReceiver.kt           PC-only controls (DUMP-protected broadcasts): social block, Snapchat limit, DNS, release, status
+            ├── AdbReceiver.kt           PC-only controls (DUMP-protected broadcasts): social block, daily limits, DNS, release, status
             ├── SocialBlock.kt           Social media block: built-in list, PC allow/block lists, sweep(), onInstalled()
             ├── Legacy.kt                One-time cleanup of removed 2.x features on update (Chrome policies, hidden browsers, kiosk, old keys)
             ├── PrivateDns.kt            Private DNS filter: seed from the phone's stored host, apply(), direct write, enforce() lock
@@ -625,7 +627,7 @@ MDM_App/
             ├── Notify.kt                Notification channels + helper; InstallResultReceiver (uninstall/update failures)
             ├── Secrets.kt               Encrypts the two-factor secret (Android Keystore, AES-256-GCM)
             ├── Holds.kt                 Who wants each app paused/hidden (manual, approval, screen time, social block); applies the combined result
-            ├── ScreenTime.kt            Limits, schedules, PC-locked Snapchat limit, temporary unlock, usage queries, engine (evaluate)
+            ├── ScreenTime.kt            PC-locked daily limits, schedules, temporary unlock, usage queries, engine (evaluate)
             ├── ScreenTimeActivity.kt    Screen time screen + schedule editor
             ├── Totp.kt                  Two-factor TOTP (RFC 6238) + QR bitmap helper (zxing)
             ├── DeviceGuardApp.kt        Application: one-time setup at process start (notification channels)
@@ -655,14 +657,14 @@ MDM_App/
      Prefs.kt (state we must remember)          Services.kt
      - PIN hash, Session                        - GuardService : foreground service
      - PC-locked keys (social lists,                PACKAGE_ADDED → SocialBlock.onInstalled / Approval.onInstalled
-       Snapchat limit, DNS host)                    settings observer → PrivateDns.enforce
+       daily limits, DNS host)                      settings observer → PrivateDns.enforce
      - approved list, schedules, flags              network callback → SmartDns
                                                     TIME_TICK / SCREEN_ON → ScreenTime.evaluate, enforce
                                                 - BootReceiver : re-applies baseline, restarts watchers
 ```
 
 - **DevicePolicyManager stores most policies itself** (restrictions, hidden/suspended apps, Private DNS). Screens read the live state from `Mdm` and don't cache it.
-- **Prefs** stores only what DPM doesn't: PIN, the social allow/block lists, the Snapchat limit, the DNS host, approved apps, schedules and feature flags. The PC-locked keys (`Prefs.ADB_ONLY_KEYS`) are written only by `AdbReceiver` and never exported or imported.
+- **Prefs** stores only what DPM doesn't: PIN, the social allow/block lists, the daily limits, the DNS host, approved apps, schedules and feature flags. The PC-locked keys (`Prefs.ADB_ONLY_KEYS`) are written only by `AdbReceiver` and never exported or imported.
 - **Social apps and Websites screens are read-only.** Their policies change only through `AdbReceiver`, which is exported but protected by `android.permission.DUMP` (granted to the ADB shell, not to apps). Every action except `STATUS` needs Device Owner; the answer goes back as the broadcast's result data (`adb` prints `data="…"`).
 - **GuardService** runs only while it's needed (`GuardService.needed()` = social block on, approval mode, screen time, a DNS filter set, the Wi-Fi fallback active, or auto-update). Call `GuardService.refresh(ctx)` after changing any of them.
 - **Updating from 2.x:** `Mdm.ensureBaseline()` runs `Legacy.cleanup()`, which removes the old Chrome policies, unhides browsers and blocklist apps hidden by removed features (unless another feature still holds them), clears kiosk/lock task and deletes the old settings, once.
@@ -679,7 +681,7 @@ MDM_App/
 | Private DNS filter | `PrivateDns.kt` → `PrivateDns` (`ensureDefault()` seeds from the phone's stored host once, `apply()` does a network check so run it off the main thread, `enforce()` puts it back) |
 | PC-only commands | `AdbReceiver.kt` → `AdbReceiver` (`onReceive` action switch, `status()`, `command()` builds the copyable command lines); actions listed in `AndroidManifest.xml` |
 | Social media block | `SocialBlock.kt` → `SocialBlock` (`APPS`, `blockedSet()`, `sweep()`, `onInstalled()`, `allow()/block()/setEnabled()`) |
-| Snapchat limit | `ScreenTime.kt` → `setSnapLock()`, `effective()`, `isLocked()`; `evaluate()` fails closed without usage access |
+| Daily limits (PC-locked) | `ScreenTime.kt` → `appMayChange()`, `setLimit(fromPc)`, `allowFor(fromPc)`; `evaluate()` fails closed without usage access; `AdbReceiver` `LIMIT_*` |
 | Approved-apps mode | `Approval.kt` → `Approval` |
 | 2.x cleanup on update | `Legacy.kt` → `Legacy.cleanup()`, `Legacy.KEYS` |
 | Bloat list and logic | `assets/bloat.csv`, `Bloat.kt` |
@@ -806,7 +808,7 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | **PC-only broadcasts** | `AdbReceiver` is exported with `android:permission="android.permission.DUMP"`: the ADB shell holds DUMP, normal apps can't get it. Use an explicit component (`-n com.devguard.mdm/.AdbReceiver`). Work runs on a background thread with `goAsync()`, so the answer may take a second (DNS_SET tests the host). |
 | **Networks that block port 853** | Strict Private DNS has no fallback, so the internet dies. `SmartDns` tests 853 with bootstrap IPs (no DNS needed) and switches Private DNS to Automatic on that network. The earlier VPN/DoH backup was removed because many apps failed to open through the VPN. |
 | **testOnly per build type** | The manifest uses `android:testOnly="${testOnly}"`: `true` for debug (ADB escape hatch), `false` for release (needed for QR provisioning and auto-update, because Android refuses to install testOnly APKs there). |
-| **Usage access is ADB/Settings only** | Device Owner can't grant itself usage access: `appops set com.devguard.mdm GET_USAGE_STATS allow` (one-time). Without it the Snapchat limit fails closed (Snapchat stays paused). |
+| **Usage access is ADB/Settings only** | Device Owner can't grant itself usage access: `appops set com.devguard.mdm GET_USAGE_STATS allow` (one-time). Without it the daily limits fail closed (limited apps stay paused). |
 | **Public GitHub repo** | The auto-updater and QR provisioning download releases without a token. Publishing (`tools\release.ps1 -Upload`) still needs your write token, kept on the PC; a release can't install on the phone unless it's signed with your keystore. |
 | **Payment apps vs accessibility** | Banking and payment apps refuse to open while a third-party accessibility service is on, so DeviceGuard has none (and removes an old one on update). |
 | **Duplicate ADB device entries** | Wireless debugging can list the phone twice; use `adb -s <serial>`. |
@@ -835,9 +837,9 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | Install blocked | Turn off **Block all installs** in the app. |
 | `DNS_SET` → "unaffiliated users" | Private Space / App Clone exists. Grant `WRITE_SECURE_SETTINGS` (§0 B step 4) and run `DNS_SET` again. |
 | Site still opens | Close and reopen the browser (DNS cache). Check Websites → "Android is using now"; on a Wi-Fi that blocks port 853 the filter is paused by the fallback. |
-| `am broadcast` prints `result=0` and no `data=` | Wrong receiver name (case-sensitive) or an old build without `AdbReceiver`. A wrong action answers `data="Unknown command"`. Copy the command from the app screen. |
+| `am broadcast` prints `result=0` and no `data=` | The phone froze DeviceGuard in the background (vivo does this even with its foreground service) and held the broadcast: open DeviceGuard on the phone and send it again; allowing DeviceGuard to run in the background (vivo: Battery → Background power consumption management) helps. Otherwise: wrong receiver name (case-sensitive) or an old build without `AdbReceiver`. A wrong action answers `data="Unknown command"`. Copy the command from the app screen. |
 | Answer "DeviceGuard is not Device Owner…" | Nothing was changed. Set it up again (§0 B). `STATUS` works anyway. |
-| Snapchat is paused before 10 minutes | Usage access is missing (`STATUS` shows `usage access: no`): grant it (§0 B step 4). |
+| An app is paused before its limit | Usage access is missing (`STATUS` shows `usage access: NO`): grant it (§0 B step 4). |
 | Gradle can't find SDK | Fix `sdk.dir` in `local.properties`. |
 | `JAVA_HOME` errors | `$env:JAVA_HOME = "C:\Program Files\Java\jdk-21.0.12.1"` |
 
@@ -905,5 +907,6 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | 2026-11-26 | **Accessibility service removed:** the payment app wouldn't open while DeviceGuard's search blocker (an accessibility service) was on. The service, its auto re-enable and the in-app / other-browser search and site blocking are gone; updating switches it off. Keywords and blocked sites stay, enforced through the Chrome policy profile (searches made of or starting with a keyword); force-stop protection kept. |
 | 2026-11-26 | **v2.2 release (build 4):** published as GitHub release `build-4` for other devices: accessibility service removed (payment apps open again), keyword blocker through Chrome policy only, Play Store left alone. |
 | 2026-12-13 | **v3.0 (build 5): PC-locked policies.** **Social media block:** every app on a built-in list of ~40 social apps is uninstalled on install or paused if already there; WhatsApp and Snapchat allowed; allow/block one app or turn the block off only over ADB. **Snapchat limit** locked to 10 min/day (fails closed without usage access), changed only over ADB. **Websites** keeps only Private DNS: seeded from the host already stored on the phone, changed only over ADB (`DNS_SET` / `DNS_OFF`), Wi-Fi fallback switch over ADB. New `AdbReceiver` (DUMP-protected) with `STATUS`; **Remove Device Owner** moved to the PC (`RELEASE`). **Removed:** kiosk, Blocked apps, blocked-site list and presets, search keyword blocker, Chrome rules, Allow only Chrome, filter guard, Background apps (force stop / no background running) and `tools\background.ps1`, websites in schedules. On update, `Legacy.cleanup` clears their leftovers once. |
+| 2026-12-15 | **v3.1 (build 6): PC-locked daily limits.** The Snapchat limit is removed (Snapchat has no limit unless you add one; its old setting is cleared on update). **Daily limits for any app** are set in the app under Screen time and are locked: the app can only add a limit or make one shorter; removing, raising or extra time for a limited app is PC-only (`LIMIT_REMOVE`, `LIMIT_SET`, `LIMIT_EXTRA`). Without usage access limited apps stay paused (fail closed). Limits are no longer in profile export/import. `STATUS` lists each limit (package, minutes, used today, paused, extra time). New PC app **DeviceGuard Desktop** (`MDM_Desktop`) runs every PC command from a window. |
 
 © Sakthivel J

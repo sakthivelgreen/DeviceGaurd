@@ -38,7 +38,7 @@ class SocialActivity : BaseActivity() {
             text(
                 "Social media apps can't be installed: if one is installed from the Play Store or anywhere else, DeviceGuard removes it " +
                     "straight away. Blocked apps that were already on the phone are paused (they can't be opened, their data is kept). " +
-                    "WhatsApp and Snapchat are allowed. Snapchat has a locked daily limit (see Screen time).",
+                    "WhatsApp and Snapchat are allowed (give them a daily limit in Screen time if you like).",
                 13f,
             )
         }

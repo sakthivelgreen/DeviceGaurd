@@ -16,9 +16,10 @@ import java.util.Calendar
  * should be paused right now (limit reached or inside a schedule, minus temporary unlocks) and suspends /
  * un-suspends only the apps it manages (Prefs.stSuspended).
  *
- * Snapchat lock (3.0): Snapchat has a fixed daily limit (10 minutes by default) that the app can't change,
- * remove or extend; only the PC can (AdbReceiver: SNAPCHAT_LIMIT_ON / SNAPCHAT_LIMIT_OFF). On by default.
- * Without usage access the time can't be measured, so Snapchat stays paused until access is given back.
+ * PC-locked daily limits (3.1): a limit is set in the app, and from then on the app can only make it stricter.
+ * Removing a limit, raising it or giving extra time to a limited app is PC-only (AdbReceiver: LIMIT_SET,
+ * LIMIT_REMOVE, LIMIT_EXTRA). Without usage access the time can't be measured, so apps with a limit stay
+ * paused until access is given back (fail closed). The 3.0 Snapchat lock was removed in 3.1.
  */
 object ScreenTime {
     data class Schedule(
@@ -45,51 +46,42 @@ object ScreenTime {
 
     private fun JSONArray?.toSet(): Set<String> = if (this == null) emptySet() else (0 until length()).map { getString(it) }.toSet()
 
-    // ---------- Snapchat lock (PC only) ----------
-    const val SNAPCHAT = SocialBlock.SNAPCHAT
-    const val SNAP_DEFAULT_MIN = 10
-    private const val SNAP_OFF = "snapLimitOff"   // default: lock ON
-    private const val SNAP_MIN = "snapLimitMin"
-    val SNAP_KEYS = setOf(SNAP_OFF, SNAP_MIN)
+    // ---------- PC-locked limits ----------
+    const val MAX_MIN = 1440
 
-    fun snapLocked(c: Context) = !Prefs.getFlag(c, SNAP_OFF)
-    fun snapMinutes(c: Context) = Prefs.getInt(c, SNAP_MIN, SNAP_DEFAULT_MIN).coerceIn(1, 1440)
-
-    /** True if [pkg]'s limit is the PC-locked one (the app can't change it or give extra time). */
-    fun isLocked(c: Context, pkg: String) = pkg == SNAPCHAT && snapLocked(c)
-
-    /** From the PC only (AdbReceiver). [minutes] null keeps the current value. Returns a message. */
-    fun setSnapLock(c: Context, on: Boolean, minutes: Int? = null): String {
-        if (minutes != null) Prefs.setInt(c, SNAP_MIN, minutes.coerceIn(1, 1440))
-        Prefs.setFlag(c, SNAP_OFF, !on)
-        if (on) clearTempAllow(c, SNAPCHAT)
-        GuardService.refresh(c)
-        evaluate(c)
-        return if (on) "Snapchat limit ON: ${snapMinutes(c)} min a day (locked)." +
-            (if (!hasUsageAccess(c)) " Usage access is OFF, so Snapchat stays paused until you run:\n$ADB_USAGE" else "")
-        else "Snapchat limit OFF (Snapchat has no daily limit unless you add one in the app)."
+    /**
+     * May the app (not the PC) change a limit from [current] to [new] minutes? Pure (unit-tested). Adding a limit
+     * or making one stricter is fine; removing it (null) or raising it is PC-only.
+     */
+    fun appMayChange(current: Int?, new: Int?): Boolean = when {
+        new == null -> current == null
+        current == null -> true
+        else -> new <= current
     }
 
-    /** Effective limits, pure (unit-tested): your limits, with the locked Snapchat limit taking priority. */
-    fun effective(user: Map<String, Int>, snapLocked: Boolean, snapMin: Int): Map<String, Int> =
-        if (snapLocked) user + (SNAPCHAT to snapMin) else user
-
-    /** Your limits plus the locked Snapchat limit: what [evaluate] enforces and the screen shows. */
-    fun effectiveLimits(c: Context): Map<String, Int> = effective(limits(c), snapLocked(c), snapMinutes(c))
+    fun hasLimit(c: Context, pkg: String) = pkg in limits(c)
 
     // ---------- storage ----------
-    /** Limits set in the app (not the locked Snapchat limit: see [effectiveLimits]). */
+    /** The daily limits: package → minutes a day. */
     fun limits(c: Context): Map<String, Int> {
         val o = runCatching { JSONObject(Prefs.getStr(c, Prefs.ST_LIMITS) ?: "{}") }.getOrDefault(JSONObject())
         return o.keys().asSequence().associateWith { o.getInt(it) }
     }
 
-    @Synchronized // B-08: same lock as evaluate(), so JSON read-modify-writes can't overwrite each other
-    fun setLimit(c: Context, pkg: String, minutes: Int?) {
-        if (isLocked(c, pkg)) return // locked from the PC
-        val o = JSONObject(limits(c).toMutableMap().apply { if (minutes == null) remove(pkg) else put(pkg, minutes) } as Map<*, *>)
-        Prefs.setStr(c, Prefs.ST_LIMITS, o.toString())
+    /**
+     * Sets (or with null removes) [pkg]'s limit. From the app ([fromPc] false) only a new or stricter limit is
+     * accepted (see [appMayChange]); returns false if refused. B-08: same lock as evaluate(), so JSON
+     * read-modify-writes can't overwrite each other.
+     */
+    @Synchronized
+    fun setLimit(c: Context, pkg: String, minutes: Int?, fromPc: Boolean = false): Boolean {
+        val all = limits(c).toMutableMap()
+        if (!fromPc && !appMayChange(all[pkg], minutes)) return false
+        if (minutes == null) all.remove(pkg) else all[pkg] = minutes.coerceIn(1, MAX_MIN)
+        Prefs.setStr(c, Prefs.ST_LIMITS, JSONObject(all as Map<*, *>).toString())
+        if (!fromPc) clearTempAllow(c, pkg) // extra time given before the limit can't outlast it
         GuardService.refresh(c)
+        return true
     }
 
     fun schedules(c: Context): List<Schedule> {
@@ -114,10 +106,13 @@ object ScreenTime {
         return o.keys().asSequence().associateWith { o.getLong(it) }.toMutableMap()
     }
 
-    /** Lets [pkg] run for [minutes] even if a limit or schedule blocks it. Not for the locked Snapchat limit. */
+    /**
+     * Lets [pkg] run for [minutes] even if a limit or schedule blocks it. From the app only for apps without a
+     * daily limit (extra time for a limited app is PC-only); returns false if refused.
+     */
     @Synchronized
-    fun allowFor(c: Context, pkg: String, minutes: Int): Boolean {
-        if (isLocked(c, pkg)) return false
+    fun allowFor(c: Context, pkg: String, minutes: Int, fromPc: Boolean = false): Boolean {
+        if (!fromPc && hasLimit(c, pkg)) return false
         val m = tempAllow(c).apply { put(pkg, System.currentTimeMillis() + minutes * 60_000L) }
         Prefs.setStr(c, Prefs.ST_TEMP_ALLOW, JSONObject(m as Map<*, *>).toString())
         evaluate(c)
@@ -125,14 +120,14 @@ object ScreenTime {
     }
 
     @Synchronized
-    private fun clearTempAllow(c: Context, pkg: String) {
+    fun clearTempAllow(c: Context, pkg: String) {
         val m = tempAllow(c)
         if (m.remove(pkg) != null) Prefs.setStr(c, Prefs.ST_TEMP_ALLOW, JSONObject(m as Map<*, *>).toString())
     }
 
     fun allowedUntil(c: Context, pkg: String): Long = tempAllow(c)[pkg]?.takeIf { it > System.currentTimeMillis() } ?: 0L
 
-    fun needed(c: Context) = snapLocked(c) || limits(c).isNotEmpty() || schedules(c).any { it.enabled } ||
+    fun needed(c: Context) = limits(c).isNotEmpty() || schedules(c).any { it.enabled } ||
         Prefs.stSuspended(c).isNotEmpty()
 
     // ---------- usage access ----------
@@ -251,17 +246,19 @@ object ScreenTime {
         }
 
         val reasons = HashMap<String, String>()
-        val limits = effectiveLimits(c)
+        val limits = limits(c)
         if (limits.isNotEmpty()) {
-            val usage = usageToday(c)
-            limits.forEach { (pkg, min) -> if ((usage[pkg] ?: 0L) >= min * 60_000L) reasons[pkg] = "daily limit ($min min) reached" }
+            if (hasUsageAccess(c)) {
+                val usage = usageToday(c)
+                limits.forEach { (pkg, min) -> if ((usage[pkg] ?: 0L) >= min * 60_000L) reasons[pkg] = "daily limit ($min min) reached" }
+            } else {
+                // Fail closed: without usage access the locked limits can't be counted.
+                limits.forEach { (pkg, min) -> reasons[pkg] = "usage access is off, so its $min-minute limit can't be counted" }
+            }
         }
-        val snapLock = snapLocked(c)
-        // Fail closed: without usage access the locked Snapchat limit can't be measured.
-        if (snapLock && !hasUsageAccess(c)) reasons[SNAPCHAT] = "usage access is off, so the ${snapMinutes(c)}-minute limit can't be counted"
         val active = schedules(c).filter { isActive(it) }
         active.forEach { s -> s.apps.forEach { reasons.putIfAbsent(it, "\"${s.name}\" schedule") } }
-        temp.keys.forEach { if (!(snapLock && it == SNAPCHAT)) reasons.remove(it) } // extra time never beats the lock
+        temp.keys.forEach { reasons.remove(it) } // extra time (for a limited app only the PC gives it)
         reasons.keys.removeAll { AppControl.protectedReason(c, it) != null }
 
         val desired = reasons.keys
@@ -283,4 +280,8 @@ object ScreenTime {
     }
 
     fun fmtTime(minutes: Int) = "%02d:%02d".format(minutes / 60, minutes % 60)
+
+    /** A time of day (24 h) for [ms], e.g. "17:45". */
+    fun clock(ms: Long): String = Calendar.getInstance().apply { timeInMillis = ms }
+        .let { fmtTime(it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE)) }
 }

@@ -14,7 +14,7 @@ import android.os.UserManager
 class AdminReceiver : DeviceAdminReceiver() {
     override fun onEnabled(context: Context, intent: Intent) {
         Mdm(context).ensureBaseline()
-        // The social media block, Snapchat limit and Private DNS default start right away (not only when the app is opened).
+        // The social media block and the Private DNS default start right away (not only when the app is opened).
         runCatching { GuardService.refresh(context) }
     }
 
@@ -36,7 +36,7 @@ val RESTRICTION_GROUPS: List<Pair<String, List<Restriction>>> = listOf(
         Restriction(UserManager.DISALLOW_APPS_CONTROL, "Block app settings changes", "Users can't clear data, force stop or disable apps"),
         Restriction(
             UserManager.DISALLOW_DEBUGGING_FEATURES, "Block Developer options & USB debugging",
-            "You will lose ADB access, so the social media block, Snapchat limit and Private DNS can't be changed until " +
+            "You will lose ADB access, so the social media block, the daily limits and Private DNS can't be changed until " +
                 "this is turned off again here.", danger = true,
         ),
     ),
@@ -114,7 +114,7 @@ class Mdm(private val c: Context) {
     }
 
     /**
-     * The enforcement service must keep running (social media block, Snapchat limit, DNS lock), so Settings can't
+     * The enforcement service must keep running (social media block, daily limits, DNS lock), so Settings can't
      * force-stop DeviceGuard or clear its data (that would also remove the PIN). Device Owner API, Android 11+.
      */
     fun setSelfProtected(on: Boolean) {

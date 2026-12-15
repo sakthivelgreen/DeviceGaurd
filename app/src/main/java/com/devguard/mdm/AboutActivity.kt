@@ -26,7 +26,7 @@ class AboutActivity : BaseActivity() {
             card("What it does") {
                 text(
                     "• Social media block: every social app except WhatsApp and Snapchat (PC-locked)\n" +
-                        "• Snapchat daily limit, 10 minutes by default (PC-locked)\n" +
+                        "• Daily app limits: set here, removed or raised only from the PC (PC-locked)\n" +
                         "• Website filter: Private DNS, locked (PC-locked)\n" +
                         "• Screen time: daily limits, schedules, usage\n" +
                         "• Play Store control, approved-apps mode, hide / suspend / remove any app\n" +

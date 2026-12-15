@@ -81,7 +81,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- PC-only controls (social media block, Snapchat limit, Private DNS, release). Protected by DUMP like the
+        <!-- PC-only controls (social media block, daily limits, Private DNS, release). Protected by DUMP like the
              PIN reset: only the ADB shell/system can send them. Commands: README §0 J. -->
         <receiver
             android:name=".AdbReceiver"
@@ -93,8 +93,9 @@
                 <action android:name="com.devguard.mdm.SOCIAL_BLOCK_OFF" />
                 <action android:name="com.devguard.mdm.SOCIAL_ALLOW" />
                 <action android:name="com.devguard.mdm.SOCIAL_BLOCK" />
-                <action android:name="com.devguard.mdm.SNAPCHAT_LIMIT_ON" />
-                <action android:name="com.devguard.mdm.SNAPCHAT_LIMIT_OFF" />
+                <action android:name="com.devguard.mdm.LIMIT_SET" />
+                <action android:name="com.devguard.mdm.LIMIT_REMOVE" />
+                <action android:name="com.devguard.mdm.LIMIT_EXTRA" />
                 <action android:name="com.devguard.mdm.DNS_SET" />
                 <action android:name="com.devguard.mdm.DNS_OFF" />
                 <action android:name="com.devguard.mdm.DNS_FALLBACK_ON" />

@@ -6,13 +6,14 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * PC-only controls (3.0). The social media block, the Snapchat limit and the Private DNS filter can't be changed
- * in the app; only these ADB broadcasts change them. Protected by android.permission.DUMP (manifest), which only
+ * PC-only controls (3.0). The social media block and the Private DNS filter can't be changed in the app; only
+ * these ADB broadcasts change them. Daily app limits (3.1) are set in the app, but only these broadcasts remove
+ * or raise them or give a limited app extra time. Protected by android.permission.DUMP (manifest), which only
  * the ADB shell and the system hold, so other apps can't send them. Examples (full list: README §0 J):
  *
  *   adb shell am broadcast -a com.devguard.mdm.STATUS -n com.devguard.mdm/.AdbReceiver
  *   adb shell am broadcast -a com.devguard.mdm.SOCIAL_ALLOW -n com.devguard.mdm/.AdbReceiver --es pkg com.instagram.android
- *   adb shell am broadcast -a com.devguard.mdm.SNAPCHAT_LIMIT_ON -n com.devguard.mdm/.AdbReceiver --ei minutes 10
+ *   adb shell am broadcast -a com.devguard.mdm.LIMIT_REMOVE -n com.devguard.mdm/.AdbReceiver --es pkg com.google.android.youtube
  *   adb shell am broadcast -a com.devguard.mdm.DNS_SET -n com.devguard.mdm/.AdbReceiver --es host family.adguard-dns.com
  *
  * The answer is printed by adb as `data="…"`. Work runs on a background thread (network checks, many packages).
@@ -43,12 +44,9 @@ class AdbReceiver : BroadcastReceiver() {
             SOCIAL_BLOCK_OFF -> SocialBlock.setEnabled(c, false)
             SOCIAL_ALLOW -> pkg(i)?.let { SocialBlock.allow(c, it) } ?: PKG_HELP
             SOCIAL_BLOCK -> pkg(i)?.let { SocialBlock.block(c, it) } ?: PKG_HELP
-            SNAPCHAT_LIMIT_ON -> {
-                val min = if (i.hasExtra("minutes")) i.getIntExtra("minutes", ScreenTime.SNAP_DEFAULT_MIN) else null
-                if (min != null && min !in 1..1440) "minutes must be 1–1440 (use --ei minutes 10)"
-                else ScreenTime.setSnapLock(c, true, min)
-            }
-            SNAPCHAT_LIMIT_OFF -> ScreenTime.setSnapLock(c, false)
+            LIMIT_SET -> pkg(i)?.let { p -> minutes(i)?.let { limitSet(c, p, it) } ?: MIN_HELP } ?: PKG_HELP
+            LIMIT_REMOVE -> pkg(i)?.let { limitRemove(c, it) } ?: PKG_HELP
+            LIMIT_EXTRA -> pkg(i)?.let { p -> minutes(i)?.let { limitExtra(c, p, it) } ?: MIN_HELP } ?: PKG_HELP
             DNS_SET -> {
                 val host = i.getStringExtra("host")?.let { PrivateDns.normalizeHost(it) }
                 if (host == null) "Give the DNS-over-TLS host, e.g. --es host family.adguard-dns.com"
@@ -67,6 +65,34 @@ class AdbReceiver : BroadcastReceiver() {
 
     private fun pkg(i: Intent): String? = i.getStringExtra("pkg")?.let { SocialBlock.parse(it) }
 
+    /** --ei minutes N, 1–1440; null if missing or out of range. */
+    private fun minutes(i: Intent): Int? =
+        if (i.hasExtra("minutes")) i.getIntExtra("minutes", 0).takeIf { it in 1..ScreenTime.MAX_MIN } else null
+
+    private fun limitSet(c: Context, pkg: String, min: Int): String {
+        AppControl.protectedReason(c, pkg)?.let { return "Error: $it" }
+        val before = ScreenTime.limits(c)[pkg]
+        ScreenTime.setLimit(c, pkg, min, fromPc = true)
+        ScreenTime.evaluate(c)
+        return "Daily limit for ${Apps.label(c, pkg)}: $min min a day" + (before?.let { " (was $it min)" } ?: " (new)") + "." + accessNote(c)
+    }
+
+    private fun limitRemove(c: Context, pkg: String): String {
+        if (!ScreenTime.hasLimit(c, pkg)) return "${Apps.label(c, pkg)} has no daily limit."
+        ScreenTime.setLimit(c, pkg, null, fromPc = true)
+        ScreenTime.clearTempAllow(c, pkg)
+        ScreenTime.evaluate(c)
+        return "Daily limit for ${Apps.label(c, pkg)} removed."
+    }
+
+    private fun limitExtra(c: Context, pkg: String, min: Int): String {
+        ScreenTime.allowFor(c, pkg, min, fromPc = true)
+        return "${Apps.label(c, pkg)} may run for $min more minutes, even past its limit or a schedule."
+    }
+
+    private fun accessNote(c: Context) =
+        if (ScreenTime.hasUsageAccess(c)) "" else " Usage access is OFF, so apps with a limit stay paused until you run:\n${ScreenTime.ADB_USAGE}"
+
     private fun status(c: Context): String {
         val m = Mdm(c)
         val v = runCatching { c.packageManager.getPackageInfo(c.packageName, 0) }.getOrNull()
@@ -80,9 +106,20 @@ class AdbReceiver : BroadcastReceiver() {
         val onPhone = SocialBlock.blockedInstalled(c)
         sb.append("  blocked apps on the phone (paused): ${if (onPhone.isEmpty()) "none" else onPhone.joinToString { SocialBlock.label(c, it) }}\n")
 
-        val usage = runCatching { ScreenTime.usageToday(c)[ScreenTime.SNAPCHAT] ?: 0L }.getOrDefault(0L)
-        sb.append("Snapchat limit: ${onOff(ScreenTime.snapLocked(c))} · ${ScreenTime.snapMinutes(c)} min/day · used today: ${ScreenTime.fmt(usage)}")
+        // One line per limit: "  <package> (<name>): N min/day · used today: … [· paused] [· extra time until HH:MM]"
+        val limits = ScreenTime.limits(c)
+        sb.append("Daily limits: ${limits.size}")
         sb.append(" · usage access: ${if (ScreenTime.hasUsageAccess(c)) "yes" else "NO (run: ${ScreenTime.ADB_USAGE})"}\n")
+        if (limits.isNotEmpty()) {
+            val usage = runCatching { ScreenTime.usageToday(c) }.getOrDefault(emptyMap())
+            val paused = Prefs.stSuspended(c)
+            limits.toSortedMap().forEach { (p, min) ->
+                sb.append("  $p (${Apps.label(c, p)}): $min min/day · used today: ${ScreenTime.fmt(usage[p] ?: 0L)}")
+                if (p in paused) sb.append(" · paused")
+                ScreenTime.allowedUntil(c, p).takeIf { it > 0 }?.let { sb.append(" · extra time until ${ScreenTime.clock(it)}") }
+                sb.append("\n")
+            }
+        }
 
         val want = Prefs.privateDnsHost(c)
         val now = PrivateDns.currentHost(c)
@@ -101,8 +138,9 @@ class AdbReceiver : BroadcastReceiver() {
         const val SOCIAL_BLOCK_OFF = "SOCIAL_BLOCK_OFF"
         const val SOCIAL_ALLOW = "SOCIAL_ALLOW"
         const val SOCIAL_BLOCK = "SOCIAL_BLOCK"
-        const val SNAPCHAT_LIMIT_ON = "SNAPCHAT_LIMIT_ON"
-        const val SNAPCHAT_LIMIT_OFF = "SNAPCHAT_LIMIT_OFF"
+        const val LIMIT_SET = "LIMIT_SET"
+        const val LIMIT_REMOVE = "LIMIT_REMOVE"
+        const val LIMIT_EXTRA = "LIMIT_EXTRA"
         const val DNS_SET = "DNS_SET"
         const val DNS_OFF = "DNS_OFF"
         const val DNS_FALLBACK_ON = "DNS_FALLBACK_ON"
@@ -110,11 +148,12 @@ class AdbReceiver : BroadcastReceiver() {
         const val RELEASE = "RELEASE"
 
         val ACTIONS = setOf(
-            STATUS, SOCIAL_BLOCK_ON, SOCIAL_BLOCK_OFF, SOCIAL_ALLOW, SOCIAL_BLOCK, SNAPCHAT_LIMIT_ON, SNAPCHAT_LIMIT_OFF,
+            STATUS, SOCIAL_BLOCK_ON, SOCIAL_BLOCK_OFF, SOCIAL_ALLOW, SOCIAL_BLOCK, LIMIT_SET, LIMIT_REMOVE, LIMIT_EXTRA,
             DNS_SET, DNS_OFF, DNS_FALLBACK_ON, DNS_FALLBACK_OFF, RELEASE,
         )
 
         private const val PKG_HELP = "Give the app's package name, e.g. --es pkg com.instagram.android"
+        private const val MIN_HELP = "minutes must be 1–1440 (use --ei minutes 30)"
 
         /** The ADB command for [action], shown in the app so it can be copied. */
         fun command(action: String, extras: String = ""): String =

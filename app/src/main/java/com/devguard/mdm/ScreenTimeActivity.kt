@@ -19,7 +19,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.UUID
 
-/** Screen time: usage today + 7 days, daily limits (Snapchat's is locked from the PC), temporary unlock, schedules. */
+/** Screen time: usage today + 7 days, daily limits (removable only from the PC), temporary unlock, schedules. */
 class ScreenTimeActivity : BaseActivity() {
     private var today: Map<String, Long> = emptyMap()
     private var week: List<Long> = emptyList()           // total per day, index 0 = today
@@ -52,14 +52,13 @@ class ScreenTimeActivity : BaseActivity() {
     private fun render() {
         val owner = Mdm(this).isOwner
         val access = ScreenTime.hasUsageAccess(this)
-        val limits = ScreenTime.effectiveLimits(this) // includes the locked Snapchat limit
+        val limits = ScreenTime.limits(this)
         val paused = Prefs.stSuspended(this)
-        val snapLocked = ScreenTime.snapLocked(this)
         scrollPage("Screen time", back = true, subtitle = if (loaded) "Today: ${ScreenTime.fmt(today.values.sum())}" else "Loading…") {
             if (!owner) card { text("⚠️ Device Owner required", 14f, bold = true, color = Palette.ORANGE) }
             if (!access) card {
                 text("⚠️ Usage access needed", 15f, bold = true, color = Palette.ORANGE)
-                if (snapLocked) text("Snapchat stays paused until usage access is on (its locked limit can't be counted without it).", 13f, bold = true, color = Palette.RED)
+                if (limits.isNotEmpty()) text("Apps with a daily limit stay paused until usage access is on (their time can't be counted without it).", 13f, bold = true, color = Palette.RED)
                 text("Daily limits and the usage dashboard need DeviceGuard to read app usage. Turn on Usage access for DeviceGuard, or run once on the PC:", 13f)
                 text(ScreenTime.ADB_USAGE, 12f, bold = true).setTextIsSelectable(true)
                 button("Open Usage access settings", outlined = true) {
@@ -78,28 +77,17 @@ class ScreenTimeActivity : BaseActivity() {
                 top.forEach { addView(usageRow(it, today[it] ?: 0L, limits[it], it in paused)) }
             }
 
-            // ---- Snapchat lock (PC only) ----
-            card("Snapchat limit") {
-                if (snapLocked) {
-                    val used = today[ScreenTime.SNAPCHAT] ?: 0L
-                    text("🔒 ${ScreenTime.snapMinutes(context)} minutes a day", 16f, bold = true, color = Palette.INDIGO)
-                    if (loaded) text("Used today: ${ScreenTime.fmt(used)}" + (if (ScreenTime.SNAPCHAT in paused) " · ⛔ paused until midnight" else ""), 13f)
-                    text("Locked: it can't be changed, removed or extended here. Only the PC can change it.", 12f).alpha = 0.7f
-                } else text("No locked limit (turned off from the PC).", 13f).alpha = 0.7f
-                commandRow("Turn the limit off:", AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_OFF))
-                commandRow("Turn it on (minutes optional, default ${ScreenTime.SNAP_DEFAULT_MIN}):",
-                    AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_ON, "--ei minutes ${ScreenTime.SNAP_DEFAULT_MIN}"))
-            }
-
             // ---- Daily limits ----
             card("Daily limits") {
-                text("When an app reaches its limit it's paused until midnight. You can allow extra time from here.", 12f).alpha = 0.7f
+                text("When an app reaches its limit it's paused until midnight.", 12f).alpha = 0.7f
+                text("🔒 Locked: here you can add a limit or make one shorter. Only the PC can remove a limit, raise it or give extra time.", 12f, bold = true, color = Palette.INDIGO)
                 if (limits.isEmpty()) text("No limits yet.", 13f).alpha = 0.6f
                 limits.toSortedMap().forEach { (pkg, min) ->
-                    val lock = if (ScreenTime.isLocked(context, pkg)) "🔒 " else "⏱  "
-                    text("$lock${label(pkg)}: $min min/day", 15f).setOnClickListener { appMenu(pkg) }
+                    text("🔒 ${label(pkg)}: $min min/day", 15f).setOnClickListener { appMenu(pkg) }
                 }
                 button("Add a daily limit", outlined = true) { pickApp("Limit which app?") { setLimitDialog(it) } }.isEnabled = owner && access
+                if (limits.isNotEmpty()) commandRow("Remove a limit (on the PC):",
+                    AdbReceiver.command(AdbReceiver.LIMIT_REMOVE, "--es pkg ${limits.keys.sorted().first()}"))
             }
 
             // ---- Schedules ----
@@ -182,14 +170,14 @@ class ScreenTimeActivity : BaseActivity() {
     }
 
     private fun appMenu(pkg: String) {
-        if (ScreenTime.isLocked(this, pkg)) { lockedInfo(); return }
-        val opts = mutableListOf("Set daily limit…")
-        if (pkg in ScreenTime.limits(this)) opts += "Remove limit"
-        opts += listOf("Allow 15 more minutes", "Allow 30 more minutes", "Allow 1 more hour")
+        val limited = ScreenTime.hasLimit(this, pkg)
+        val opts = mutableListOf(if (limited) "Make the limit shorter…" else "Set daily limit…")
+        if (limited) opts += "Remove or raise the limit (PC)…"
+        else opts += listOf("Allow 15 more minutes", "Allow 30 more minutes", "Allow 1 more hour")
         MaterialAlertDialogBuilder(this).setTitle(label(pkg)).setItems(opts.toTypedArray()) { _, i ->
             when (opts[i]) {
-                "Set daily limit…" -> setLimitDialog(pkg)
-                "Remove limit" -> { ScreenTime.setLimit(this, pkg, null); reevaluate() }
+                "Set daily limit…", "Make the limit shorter…" -> setLimitDialog(pkg)
+                "Remove or raise the limit (PC)…" -> lockedInfo(pkg)
                 "Allow 15 more minutes" -> allow(pkg, 15)
                 "Allow 30 more minutes" -> allow(pkg, 30)
                 "Allow 1 more hour" -> allow(pkg, 60)
@@ -199,28 +187,40 @@ class ScreenTimeActivity : BaseActivity() {
 
     private fun allow(pkg: String, min: Int) {
         inBackground({ ScreenTime.allowFor(this, pkg, min) }) { ok ->
-            toast(if (ok) "${label(pkg)} allowed for $min min" else "${label(pkg)}'s limit is locked from the PC"); render()
+            toast(if (ok) "${label(pkg)} allowed for $min min" else "${label(pkg)} has a locked limit: only the PC can give extra time"); render()
         }
     }
 
-    /** Snapchat's limit is PC-only: no menu, just how to change it. */
-    private fun lockedInfo() {
+    /** A limit can only get stricter on the phone: how to remove it, raise it or give extra time from the PC. */
+    private fun lockedInfo(pkg: String) {
+        val min = ScreenTime.limits(this)[pkg] ?: return
         val col = column()
-        col.text("Snapchat's daily limit (${ScreenTime.snapMinutes(this)} min) is locked. It can't be changed, removed or extended on the phone. From the PC:", 14f)
-        col.commandRow("Turn the limit off:", AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_OFF))
-        col.commandRow("Turn it on / change the minutes:", AdbReceiver.command(AdbReceiver.SNAPCHAT_LIMIT_ON, "--ei minutes ${ScreenTime.SNAP_DEFAULT_MIN}"))
-        MaterialAlertDialogBuilder(this).setTitle("Snapchat limit").setView(android.widget.ScrollView(this).apply { addView(col) })
+        col.text("${label(pkg)}'s daily limit ($min min) is locked. On the phone it can only be made shorter. From the PC:", 14f)
+        col.commandRow("Remove the limit:", AdbReceiver.command(AdbReceiver.LIMIT_REMOVE, "--es pkg $pkg"))
+        col.commandRow("Change the minutes (1–1440):", AdbReceiver.command(AdbReceiver.LIMIT_SET, "--es pkg $pkg --ei minutes ${min * 2}"))
+        col.commandRow("Extra time today:", AdbReceiver.command(AdbReceiver.LIMIT_EXTRA, "--es pkg $pkg --ei minutes 30"))
+        MaterialAlertDialogBuilder(this).setTitle("Locked limit").setView(android.widget.ScrollView(this).apply { addView(col) })
             .setPositiveButton("OK", null).show()
     }
 
     private fun reevaluate() = inBackground({ ScreenTime.evaluate(this) }) { render() }
 
     private fun setLimitDialog(pkg: String) {
-        if (ScreenTime.isLocked(this, pkg)) { lockedInfo(); return }
         AppControl.protectedReason(this, pkg)?.let { toast(it); return }
-        MaterialAlertDialogBuilder(this).setTitle("Daily limit: ${label(pkg)}")
-            .setItems(LIMIT_OPTIONS.map { if (it < 60) "$it minutes" else "${it / 60} h ${if (it % 60 > 0) "${it % 60} min" else ""}".trim() }.toTypedArray()) { _, i ->
-                ScreenTime.setLimit(this, pkg, LIMIT_OPTIONS[i]); reevaluate()
+        val current = ScreenTime.limits(this)[pkg]
+        // Only a new or a stricter limit (a longer one would loosen a locked limit: PC only).
+        val options = (LIMIT_OPTIONS.filter { ScreenTime.appMayChange(current, it) && it != current } +
+            listOf(5, 10).filter { current != null && it < current && it < LIMIT_OPTIONS.first() }).distinct().sorted()
+        if (options.isEmpty()) { lockedInfo(pkg); return }
+        MaterialAlertDialogBuilder(this).setTitle(if (current == null) "Daily limit: ${label(pkg)}" else "Shorter limit: ${label(pkg)} (now $current min)")
+            .setItems(options.map { if (it < 60) "$it minutes" else "${it / 60} h ${if (it % 60 > 0) "${it % 60} min" else ""}".trim() }.toTypedArray()) { _, i ->
+                val pick = options[i]
+                val go = {
+                    if (ScreenTime.setLimit(this, pkg, pick)) reevaluate() else toast("Only the PC can loosen a limit")
+                }
+                if (current == null) confirm("Limit ${label(pkg)} to ${pick} min a day?",
+                    "Once set, the limit can only be made shorter on this phone. Removing it, raising it or giving extra time needs the PC (ADB).", "Set limit") { go() }
+                else go()
             }.show()
     }
 

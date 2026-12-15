@@ -111,7 +111,7 @@ class MainActivity : AppCompatActivity() {
         val activeRestrictions = m.activeRestrictionCount()
         val dnsHost = Prefs.privateDnsHost(this) // set from the PC
         val socialOn = SocialBlock.enabled(this)
-        val snapOn = ScreenTime.snapLocked(this)
+        val limitCount = ScreenTime.limits(this).size
 
         scrollPage("DeviceGuard", subtitle = "MDM · by ${getString(R.string.author)}") {
             statusCard(
@@ -120,7 +120,7 @@ class MainActivity : AppCompatActivity() {
                 detail = if (owner) "Device Owner · full control active" else "Not Device Owner: controls are disabled",
                 pills = listOf(
                     "Social block ${if (socialOn) "ON" else "off"}",
-                    "Snapchat ${if (snapOn) "${ScreenTime.snapMinutes(context)} min" else "no limit"}",
+                    if (limitCount > 0) "$limitCount app limits" else "No app limits",
                     "DNS ${if (dnsHost != null) "ON" else "off"}",
                     "$activeRestrictions restrictions",
                 ),
@@ -148,7 +148,7 @@ class MainActivity : AppCompatActivity() {
                     open(WebActivity::class.java)
                 },
                 Tile("Screen time", R.drawable.ic_kiosk, Palette.INDIGO,
-                    if (snapOn) "🔒 Snapchat ${ScreenTime.snapMinutes(context)} min" else "${ScreenTime.limits(context).size} limits") {
+                    if (limitCount > 0) "🔒 $limitCount limits" else "Limits, schedules") {
                     open(ScreenTimeActivity::class.java)
                 },
                 Tile("Restrictions", R.drawable.ic_tune, Palette.PURPLE, "$activeRestrictions active") {
@@ -188,12 +188,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Since 3.0, releasing every control is PC-only like the social media block, Snapchat limit and Private DNS
+     * Since 3.0, releasing every control is PC-only like the social media block and Private DNS
      * (otherwise the PIN alone would undo all of them).
      */
     private fun releaseHelp() {
         val col = column()
-        col.text("Removing Device Owner releases every control (social media block, Snapchat limit, Private DNS, restrictions, paused apps). " +
+        col.text("Removing Device Owner releases every control (social media block, daily limits, Private DNS, restrictions, paused apps). " +
             "It can only be done from the PC. Connect the phone (USB debugging on) and run:", 14f)
         col.commandRow("Release everything and remove Device Owner:", AdbReceiver.command(AdbReceiver.RELEASE))
         col.text("Making it Device Owner again later needs a phone with no accounts (README §6).", 12f).alpha = 0.6f

@@ -69,9 +69,12 @@ object Prefs {
             Legacy.KEYS
     }
 
-    /** Settings that only the PC can change (AdbReceiver): social media block, Snapchat limit, Private DNS. */
+    /**
+     * PC-locked settings (AdbReceiver): social media block, Private DNS, and the daily limits (the app may only add
+     * or tighten a limit; removing or raising one is PC-only). A profile import must not loosen them.
+     */
     val ADB_ONLY_KEYS: Set<String> by lazy {
-        SocialBlock.KEYS + ScreenTime.SNAP_KEYS + setOf(K_PRIVATE_DNS_HOST, SMART_DNS_OFF, PrivateDns.SEEDED, PrivateDns.LAST_FAMILY)
+        SocialBlock.KEYS + setOf(ST_LIMITS, K_PRIVATE_DNS_HOST, SMART_DNS_OFF, PrivateDns.SEEDED, PrivateDns.LAST_FAMILY)
     }
 
     /** Stores a salted PBKDF2 hash of [secret] under "<name>Salt" / "<name>Hash" / "<name>Algo". */

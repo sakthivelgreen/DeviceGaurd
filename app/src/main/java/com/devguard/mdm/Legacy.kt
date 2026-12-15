@@ -11,11 +11,15 @@ import android.provider.Settings
  *
  * 3.0 removed: the blocked-site list, search keyword blocker and Chrome rules (incl. "Allow only Chrome"), the
  * filter guard, the Blocked apps list, kiosk mode and Background apps (force stop / no background running).
+ * 3.1 removed the Snapchat lock (daily limits in general became PC-locked instead).
  * [cleanup] runs from Mdm.ensureBaseline (boot, app update, dashboard): the 3.0 part runs once, the older
  * checks (VPN, NextDNS, accessibility service) are cheap and run every time.
  */
 object Legacy {
     private const val DONE_V3 = "legacyV3Done"
+    private const val DONE_V31 = "legacyV31Done"
+    // The Snapchat lock (3.0, removed in 3.1)
+    private val SNAP_KEYS = listOf("snapLimitOff", "snapLimitMin")
     private const val CHROME = "com.android.chrome"
 
     // Keys of removed features. Holds.migrate still reads the two blocklist keys.
@@ -31,7 +35,7 @@ object Legacy {
         "chromeOn", "chromeSafeSites", "chromeSafeSearch", "chromeYoutube", "chromeNoIncognito", "chromeOnly",
         "stSites", POLICY_BROWSERS, HIDDEN_BROWSERS, HIDE_BLOCKED,
         "webBlock", "familyDns", // the VPN filter (removed in 2.0)
-    )
+    ) + SNAP_KEYS
 
     fun cleanup(c: Context) {
         val m = Mdm(c)
@@ -39,6 +43,10 @@ object Legacy {
         runCatching { removeLegacyVpn(c) }
         runCatching { removeNextDns(c) }
         runCatching { removeAccessibilityService(c) }
+        if (!Prefs.getFlag(c, DONE_V31)) { // 3.1: Snapchat's locked limit is gone (Snapchat is un-paused at the next check)
+            SNAP_KEYS.forEach { Prefs.putAny(c, it, null) }
+            Prefs.setFlag(c, DONE_V31, true)
+        }
         if (Prefs.getFlag(c, DONE_V3)) return
 
         // Chrome rules: an empty managed configuration removes the URL blocklist, SafeSearch, incognito… from every browser.

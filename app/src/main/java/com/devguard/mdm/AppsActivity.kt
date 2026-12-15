@@ -184,7 +184,7 @@ class AppsActivity : BaseActivity() {
         if (s?.suspended == true) tags += "SUSPENDED"
         if (s?.noUninstall == true) tags += "NO-UNINSTALL"
         if (a.pkg in socialPaused) tags += "SOCIAL-BLOCKED"
-        if (ScreenTime.isLocked(this, a.pkg)) tags += "LIMIT-LOCKED"
+        if (ScreenTime.hasLimit(this, a.pkg)) tags += "LIMIT-LOCKED"
         if (Prefs.approvalMode(this) && a.pkg !in Prefs.approved(this)) tags += "UNAPPROVED"
         if (a.system) tags += "system"
         return tags.joinToString(" · ")

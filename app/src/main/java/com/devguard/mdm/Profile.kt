@@ -8,7 +8,7 @@ import org.json.JSONObject
 /**
  * Export / import of the policy profile as JSON, e.g. to restore everything after a factory reset.
  * Secrets (PIN, recovery code, authenticator secret, tokens) are never exported, and the PC-only settings
- * (social media block, Snapchat limit, Private DNS: Prefs.ADB_ONLY_KEYS) are neither exported nor imported.
+ * (social media block, daily limits, Private DNS: Prefs.ADB_ONLY_KEYS) are neither exported nor imported.
  */
 object Profile {
     /** Defined in Prefs, next to the keys (D-06). */

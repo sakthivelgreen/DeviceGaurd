@@ -122,15 +122,15 @@ class LogicTest {
         assertFalse(self in SocialBlock.blockedSet(builtIn, setOf(self), emptySet(), self))
     }
 
-    // ---------- ScreenTime: locked Snapchat limit ----------
+    // ---------- ScreenTime: PC-locked daily limits ----------
 
-    @Test fun lockedSnapchatLimitOverridesAnAppLimit() {
-        val user = mapOf(SocialBlock.SNAPCHAT to 60, "com.example.game" to 30)
-        assertEquals(10, ScreenTime.effective(user, snapLocked = true, snapMin = 10)[SocialBlock.SNAPCHAT])
-        assertEquals(30, ScreenTime.effective(user, snapLocked = true, snapMin = 10)["com.example.game"])
-        assertEquals(60, ScreenTime.effective(user, snapLocked = false, snapMin = 10)[SocialBlock.SNAPCHAT])
-        assertEquals(10, ScreenTime.effective(emptyMap(), snapLocked = true, snapMin = 10)[SocialBlock.SNAPCHAT])
-        assertNull(ScreenTime.effective(emptyMap(), snapLocked = false, snapMin = 10)[SocialBlock.SNAPCHAT])
+    @Test fun theAppCanOnlyAddOrTightenALimit() {
+        assertTrue(ScreenTime.appMayChange(null, 30))   // add
+        assertTrue(ScreenTime.appMayChange(60, 30))     // stricter
+        assertTrue(ScreenTime.appMayChange(30, 30))     // same
+        assertFalse(ScreenTime.appMayChange(30, 60))    // raise: PC only
+        assertFalse(ScreenTime.appMayChange(30, null))  // remove: PC only
+        assertTrue(ScreenTime.appMayChange(null, null)) // nothing to remove
     }
 
     // ---------- PrivateDns.normalizeHost ----------
