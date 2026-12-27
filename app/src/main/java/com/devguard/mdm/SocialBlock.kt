@@ -18,7 +18,7 @@ object SocialBlock {
     const val WHATSAPP = "com.whatsapp"
     const val SNAPCHAT = "com.snapchat.android"
 
-    /** Shown as "always allowed" (they're simply not on the built-in list). */
+    /** Allowed unless the PC blocks them (they're simply not on the built-in list). */
     val EXCEPTIONS = linkedMapOf(WHATSAPP to "WhatsApp", SNAPCHAT to "Snapchat")
 
     /** Built-in list of social media apps: package -> name. WhatsApp and Snapchat must never be added here. */
@@ -85,6 +85,9 @@ object SocialBlock {
     /** Every package that is blocked while the block is on. */
     fun blockList(c: Context): Set<String> = blockedSet(APPS.keys, extra(c), allowed(c), c.packageName)
 
+    /** WhatsApp and Snapchat unless the PC blocked them, plus the apps allowed from the PC. */
+    fun allowedNow(c: Context): List<String> = (EXCEPTIONS.keys + allowed(c)).filter { it !in extra(c) }
+
     fun isBlocked(c: Context, pkg: String) = active(c) && pkg in blockList(c)
 
     fun label(c: Context, pkg: String): String = APPS[pkg] ?: EXCEPTIONS[pkg] ?: Apps.label(c, pkg)
@@ -115,7 +118,7 @@ object SocialBlock {
         Prefs.setFlag(c, K_OFF, !on)
         sweep(c)
         GuardService.refresh(c)
-        return if (on) "Social media block ON (all social media apps except WhatsApp and Snapchat)."
+        return if (on) "Social media block ON (${blockList(c).size} apps on the list)."
         else "Social media block OFF. Paused social apps can be opened again."
     }
 
@@ -170,12 +173,12 @@ object SocialBlock {
             val name = label(c, pkg)
             runCatching { AppControl.uninstall(c, pkg) } // a failure shows its own notification
             Notify.post(c, Channel.BLOCKED, ("blk$pkg").hashCode(), "$name is not allowed",
-                "Social media apps can't be installed on this phone (only WhatsApp and Snapchat). It was removed.")
+                "It's on the blocked list, so it was removed. Only the PC can allow it.")
         }
         return true
     }
 
     private fun notifyPaused(c: Context, pkg: String) =
         Notify.post(c, Channel.BLOCKED, ("blk$pkg").hashCode(), "${label(c, pkg)} is blocked",
-            "Social media apps are blocked on this phone (only WhatsApp and Snapchat are allowed).")
+            "It's on the blocked list, so it was paused (its data is kept). Only the PC can allow it.")
 }

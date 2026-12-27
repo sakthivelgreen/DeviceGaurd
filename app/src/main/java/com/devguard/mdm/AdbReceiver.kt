@@ -107,8 +107,8 @@ class AdbReceiver : BroadcastReceiver() {
         val sb = StringBuilder()
         sb.append("DeviceGuard ${v?.versionName} (${v?.longVersionCode}) · Device Owner: ${if (m.isOwner) "yes" else "NO"}\n")
 
-        val allowed = SocialBlock.EXCEPTIONS.values + SocialBlock.allowed(c).map { SocialBlock.label(c, it) }
-        sb.append("Social media block: ${onOff(SocialBlock.enabled(c))} · allowed: ${allowed.joinToString()}\n")
+        val allowed = SocialBlock.allowedNow(c).map { SocialBlock.label(c, it) }
+        sb.append("Social media block: ${onOff(SocialBlock.enabled(c))} · allowed: ${if (allowed.isEmpty()) "none" else allowed.joinToString()}\n")
         val extra = SocialBlock.extra(c)
         if (extra.isNotEmpty()) sb.append("  also blocked from the PC: ${extra.joinToString { SocialBlock.label(c, it) }}\n")
         val onPhone = SocialBlock.blockedInstalled(c)

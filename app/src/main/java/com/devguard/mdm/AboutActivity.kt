@@ -25,7 +25,7 @@ class AboutActivity : BaseActivity() {
             }
             card("What it does") {
                 text(
-                    "• Social media block: every social app except WhatsApp and Snapchat (PC-locked)\n" +
+                    "• Social media block: social apps on the blocked list can't be installed or opened (PC-locked)\n" +
                         "• Daily app limits: set here, removed or raised only from the PC (PC-locked)\n" +
                         "• Website filter: Private DNS, locked on (switch between family filters; off or any other: PC only)\n" +
                         "• Screen time: daily limits, schedules, usage\n" +
