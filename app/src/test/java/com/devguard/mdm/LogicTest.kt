@@ -133,6 +133,18 @@ class LogicTest {
         assertTrue(ScreenTime.appMayChange(null, null)) // nothing to remove
     }
 
+    // ---------- PrivateDns.phoneMayChoose ----------
+    @Test fun phoneSwitchesOnlyBetweenFamilyFilters() {
+        assertEquals(setOf("family.adguard-dns.com", "family.cloudflare-dns.com"), PrivateDns.PHONE_CHOICES.map { it.host }.toSet())
+        PrivateDns.PHONE_CHOICES.forEach {
+            assertTrue(PrivateDns.phoneMayChoose(it.host))
+            assertTrue(SmartDns.bootstrap(it.host!!).isNotEmpty()) // testable while the current filter blocks its name
+        }
+        assertFalse(PrivateDns.phoneMayChoose(null))              // off: PC only
+        assertFalse(PrivateDns.phoneMayChoose("dns.example.com")) // custom: PC only
+        assertFalse(PrivateDns.phoneMayChoose("security.cloudflare-dns.com")) // no adult filter: PC only
+    }
+
     // ---------- PrivateDns.normalizeHost ----------
 
     @Test fun normalizeHostKeepsOnlyTheHostName() {
@@ -159,5 +171,16 @@ class LogicTest {
         assertNotNull(Prefs.pinProblem("123456", "123456"))       // in a row
         assertNotNull(Prefs.pinProblem("876543", "876543"))       // in a row, down
         assertNotNull(Prefs.pinProblem("482915", "482916"))       // don't match
+    }
+
+    // ---------- SiteLock.Screens ----------
+    @Test fun siteLockSeesOnlyOpenWellbeingScreens() {
+        val w = SiteLock.WELLBEING
+        val s = SiteLock.Screens()
+        s.add(1, "com.android.chrome", "Tab"); assertFalse(s.visible)
+        s.add(1, w, "Gateway"); assertTrue(s.visible)
+        s.add(2, w, "Gateway"); s.add(1, w, "Details"); s.add(23, w, "Gateway"); assertTrue(s.visible) // late stop of the old screen
+        s.add(2, w, "Details"); assertFalse(s.visible)
+        s.add(1, w, "Details"); s.add(2, w, "Details"); assertFalse(s.visible) // same events read again
     }
 }

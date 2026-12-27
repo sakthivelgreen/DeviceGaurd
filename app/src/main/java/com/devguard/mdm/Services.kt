@@ -2,7 +2,13 @@
 package com.devguard.mdm
 
 import android.app.Service
+import android.app.admin.DeviceAdminService
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -17,15 +23,23 @@ import java.util.concurrent.Executors
  */
 class GuardService : Service() {
     companion object {
-        fun needed(c: Context) = SocialBlock.active(c) || Prefs.approvalMode(c) || ScreenTime.needed(c) ||
+        /** Is the service alive in this process? */
+        @Volatile var running = false
+            private set
+
+        fun needed(c: Context) = SocialBlock.active(c) || Prefs.approvalMode(c) || ScreenTime.needed(c) || SiteLock.on(c) ||
             Prefs.privateDnsHost(c) != null || SmartDns.fallbackActive(c) || Prefs.getFlag(c, Prefs.UPD_AUTO)
         fun start(c: Context) { c.startForegroundService(Intent(c, GuardService::class.java)) }
         /** Start or stop the watcher depending on current settings. */
         fun refresh(c: Context) {
-            if (needed(c) && Mdm(c).isOwner) runCatching { start(c) }
+            val on = needed(c) && Mdm(c).isOwner
+            runCatching { GuardJob.set(c, on) }
+            if (on) runCatching { start(c) }
             else c.stopService(Intent(c, GuardService::class.java))
         }
     }
+
+    private val siteLock by lazy { SiteLock.Watcher(applicationContext) }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -48,6 +62,7 @@ class GuardService : Service() {
         val n = Notify.build(this, Channel.GUARD, "DeviceGuard MDM is active", "Enforcing device policies", ongoing = true)
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)
+        running = true
         val f = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addAction(Intent.ACTION_PACKAGE_CHANGED); addDataScheme("package") }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, RECEIVER_EXPORTED) else registerReceiver(receiver, f)
         runCatching { Holds.migrate(this) } // before screen time / approval act on pauses (B-02)
@@ -93,6 +108,7 @@ class GuardService : Service() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
+            siteLock.wake()
             // Every minute / screen on / clock change: screen time, plus a daily update check.
             work.execute {
                 runCatching { ScreenTime.evaluate(c) }
@@ -175,6 +191,7 @@ class GuardService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!needed(this)) { stopSelf(); return START_NOT_STICKY }
+        siteLock.wake()
         netExec.execute { runCatching { PrivateDns.enforce(this) } }
         work.execute { runCatching { SocialBlock.sweep(this) } } // e.g. after a change from the PC
         connectivity.activeNetwork?.let { scheduleCheck(it, 300) }
@@ -182,6 +199,8 @@ class GuardService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
+        siteLock.quit()
         runCatching { unregisterReceiver(receiver) }
         runCatching { contentResolver.unregisterContentObserver(dnsObserver) }
         runCatching { contentResolver.unregisterContentObserver(timeObserver) }
@@ -192,6 +211,40 @@ class GuardService : Service() {
         netExec.shutdownNow()
         work.shutdownNow()
         super.onDestroy()
+    }
+}
+
+/**
+ * Android keeps a connection to this service for as long as the app is Device Owner, and starts the app again if it
+ * was killed (e.g. low memory). START_STICKY alone isn't enough: vivo doesn't restart GuardService after such a kill.
+ */
+class OwnerService : DeviceAdminService() {
+    override fun onCreate() {
+        super.onCreate()
+        if (!GuardService.running) GuardService.refresh(applicationContext)
+    }
+}
+
+/** Backup for [OwnerService]: every 15 minutes, starts GuardService if it isn't running. */
+class GuardJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        if (!GuardService.running) GuardService.refresh(applicationContext)
+        return false
+    }
+
+    override fun onStopJob(params: JobParameters) = false
+
+    companion object {
+        private const val ID = 1
+        private const val EVERY_MS = 15 * 60_000L
+
+        fun set(c: Context, on: Boolean) {
+            val js = c.getSystemService(JobScheduler::class.java)
+            if (!on) js.cancel(ID)
+            else if (js.getPendingJob(ID) == null) js.schedule(
+                JobInfo.Builder(ID, ComponentName(c, GuardJob::class.java)).setPeriodic(EVERY_MS).setPersisted(true).build(),
+            )
+        }
     }
 }
 

@@ -119,7 +119,7 @@ class Mdm(private val c: Context) {
      */
     fun setSelfProtected(on: Boolean) {
         if (Build.VERSION.SDK_INT < 30) return
-        dpm.setUserControlDisabledPackages(admin, if (on) listOf(pkg) else emptyList())
+        dpm.setUserControlDisabledPackages(admin, if (on) listOf(pkg) + SiteLock.protectedApps(c) else emptyList())
     }
 
     /**
@@ -131,6 +131,7 @@ class Mdm(private val c: Context) {
         releasing = true
         try {
             Approval.disable(c)
+            runCatching { SiteLock.set(c, false) } // incognito and clearing data allowed again
             runCatching { setSelfProtected(false) } // force-stop protection off while still Device Owner
             runCatching { PrivateDns.apply(c, null) }
             runCatching { dpm.clearUserRestriction(admin, UserManager.DISALLOW_CONFIG_PRIVATE_DNS) }

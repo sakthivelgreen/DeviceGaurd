@@ -70,11 +70,11 @@ object Prefs {
     }
 
     /**
-     * PC-locked settings (AdbReceiver): social media block, Private DNS, and the daily limits (the app may only add
+     * PC-locked settings (AdbReceiver): social media block, Private DNS (the app may only switch between family filters), and the daily limits (the app may only add
      * or tighten a limit; removing or raising one is PC-only). A profile import must not loosen them.
      */
     val ADB_ONLY_KEYS: Set<String> by lazy {
-        SocialBlock.KEYS + setOf(ST_LIMITS, K_PRIVATE_DNS_HOST, SMART_DNS_OFF, PrivateDns.SEEDED, PrivateDns.LAST_FAMILY)
+        SocialBlock.KEYS + setOf(ST_LIMITS, SiteLock.KEY, K_PRIVATE_DNS_HOST, SMART_DNS_OFF, PrivateDns.SEEDED, PrivateDns.LAST_FAMILY)
     }
 
     /** Stores a salted PBKDF2 hash of [secret] under "<name>Salt" / "<name>Hash" / "<name>Algo". */
@@ -116,6 +116,9 @@ object Prefs {
     private fun putSet(c: Context, k: String, v: Set<String>) = p(c).edit().putStringSet(k, v).commit()
     private fun flag(c: Context, k: String) = p(c).getBoolean(k, false)
     private fun putFlag(c: Context, k: String, v: Boolean) = p(c).edit().putBoolean(k, v).commit()
+    /** Calls [l] on the main thread when a setting changes. Keep a reference to [l]: Android holds it weakly. */
+    fun watch(c: Context, l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) = p(c).registerOnSharedPreferenceChangeListener(l)
+    fun unwatch(c: Context, l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) = p(c).unregisterOnSharedPreferenceChangeListener(l)
     fun getSet(c: Context, k: String): Set<String> = set(c, k)
     fun setSet(c: Context, k: String, v: Set<String>) = synchronized(setLock) { putSet(c, k, v) }
 
@@ -189,7 +192,7 @@ object Prefs {
     const val DNS_FALLBACK = "dnsFallback"       // true while Private DNS is on Automatic because this network blocks the filter
     fun dnsBlockedNets(c: Context) = set(c, K_DNS_BLOCKED_NETS)
 
-    /** Private DNS host set from the PC (enforced/auto-reverted by GuardService), or null = filter off. */
+    /** Private DNS host: any from the PC, a family filter from the app (enforced/auto-reverted by GuardService), or null = filter off. */
     const val K_PRIVATE_DNS_HOST = "privateDnsHost"
     fun privateDnsHost(c: Context): String? = p(c).getString(K_PRIVATE_DNS_HOST, null)
     fun setPrivateDnsHost(c: Context, v: String?) = p(c).edit().putString(K_PRIVATE_DNS_HOST, v).commit()

@@ -6,7 +6,7 @@
 
 DeviceGuard MDM is a single-phone Mobile Device Management app. It runs as Android **Device Owner**, which lets it block social media apps, put locked daily limits on apps, force a Private DNS website filter, control the Play Store and apps, lock down device settings and clean up bloatware. You manage the phone behind an admin PIN; no server is needed.
 
-**PC-locked policies (3.0):** the **social media block** (every social app except WhatsApp and Snapchat) and the **Private DNS filter** can't be changed in the app at all, not even with the PIN. **Daily app limits (3.1)** are set in the app, but once set the app can only make them stricter: removing a limit, raising it or giving extra time needs the PC. Only ADB commands from a PC do that (§0 J); **DeviceGuard Desktop** (`D:\TV_CLEANUP\MDM_Desktop`) runs them from a window.
+**PC-locked policies (3.0):** the **social media block** (every social app except WhatsApp and Snapchat) can't be changed in the app at all, not even with the PIN. The **Private DNS filter** can only be switched between the family filters (AdGuard Family, Cloudflare Family) there; turning it off or using a custom host needs the PC. The **site timer lock** (Digital Wellbeing's limits for sites in Chrome) is PC-only. **Daily app limits (3.1)** are set in the app, but once set the app can only make them stricter: removing a limit, raising it or giving extra time needs the PC. Only ADB commands from a PC do that (§0 J); **DeviceGuard Desktop** (`D:\Android\MDM_Desktop`) runs them from a window.
 
 **Known issues and planned fixes:** kept locally in `ISSUES.md` (not in git; reference the issue ID, e.g. `B-01`, in commit messages)
 
@@ -172,7 +172,7 @@ Security: the ADB reset only accepts the ADB shell (the receiver requires the `D
 
 ### J. PC-only controls (ADB): social media, daily limits, Private DNS
 
-The **social media block** and the **Private DNS filter** can't be changed on the phone (no switch, no PIN, not by a profile import). **Daily limits** are added in the app (Screen time) and can only be made stricter there; removing, raising or extending them needs these commands. Neither goes into a profile export or import. They are broadcasts to `.AdbReceiver`, which requires the `DUMP` permission: only the ADB shell (and the system) holds it, so other apps on the phone can't send them. USB debugging must be on and this PC allowed. The phone answers on the last line as `data="…"`.
+The **social media block** and the **site timer lock** can't be changed on the phone (no switch, no PIN, not by a profile import). The **Private DNS filter** can only be switched between the family filters (AdGuard Family, Cloudflare Family) on the phone (Websites); off or a custom host is PC-only. **Daily limits** are added in the app (Screen time) and can only be made stricter there; removing, raising or extending them needs these commands. Neither goes into a profile export or import. They are broadcasts to `.AdbReceiver`, which requires the `DUMP` permission: only the ADB shell (and the system) holds it, so other apps on the phone can't send them. USB debugging must be on and this PC allowed. The phone answers on the last line as `data="…"`.
 
 ```powershell
 $adb = ".\platform-tools\adb.exe"
@@ -212,6 +212,12 @@ The Snapchat limit of 3.0 is gone: Snapchat has no limit unless you add one.
 & $adb shell am broadcast -a com.devguard.mdm.DNS_FALLBACK_ON  -n $r       # ENABLE again
 ```
 
+**Site timer lock** (Digital Wellbeing's daily limits for sites in Chrome; off by default): while on, Digital Wellbeing's screens close as soon as they open, its data and Chrome's can't be cleared, and Chrome has no incognito mode. Needs usage access.
+```powershell
+& $adb shell am broadcast -a com.devguard.mdm.SITE_LOCK_ON  -n $r       # LOCK
+& $adb shell am broadcast -a com.devguard.mdm.SITE_LOCK_OFF -n $r       # UNLOCK, to change a timer
+```
+
 **Remove Device Owner** (releases everything, §0 E):
 ```powershell
 & $adb shell am broadcast -a com.devguard.mdm.RELEASE -n $r
@@ -224,6 +230,7 @@ The Snapchat limit of 3.0 is gone: Snapchat has no limit unless you add one.
 | Daily limit (one app) | app, or `LIMIT_SET --es pkg <package> --ei minutes N` | `LIMIT_REMOVE --es pkg <package>` |
 | Private DNS filter | `DNS_SET --es host <host>` | `DNS_OFF` |
 | Wi-Fi fallback | `DNS_FALLBACK_ON` | `DNS_FALLBACK_OFF` |
+| Site timer lock | `SITE_LOCK_ON` | `SITE_LOCK_OFF` |
 | Device Owner | `dpm set-device-owner` (§0 B) | `RELEASE` |
 
 Example `STATUS` answer:
@@ -249,7 +256,7 @@ Private DNS: family.adguard-dns.com (locked) · Android now: family.adguard-dns.
 | **Dashboard** | Gradient status card (protected / setup needed) with pills (social block, app limits, DNS, restriction count) and rounded square tiles in 3 columns. **Manage:** Apps, Social apps, Websites, Screen time, Restrictions, Bloatware, Settings. **Quick actions:** Lock now, Reboot, Lock panel. **Danger zone** button. |
 | **Social media block** 🔒 | Every social media app on the built-in list (Instagram, Facebook, Messenger, Threads, X, TikTok, Reddit, Pinterest, LinkedIn, Discord, Telegram, ShareChat, Moj, Josh…) is blocked; **WhatsApp and Snapchat are allowed**. A blocked app that gets installed is **uninstalled at once**; one that was already on the phone is **paused** (data kept). Changed **only over ADB** (§0 J). |
 | **Daily limits** 🔒 | Set a daily limit for any app in Screen time (paused until midnight after that). In the app a limit can only be added or made shorter; only ADB removes or raises it or gives extra time. |
-| **Website filter** 🔒 | Private DNS forced to a filtering resolver and locked; the host stored on the phone is used (AdGuard Family if none). Wi-Fi fallback for networks that block port 853. Changed **only over ADB**. |
+| **Website filter** 🔒 | Private DNS forced to a filtering resolver and locked; the host stored on the phone is used (AdGuard Family if none). Wi-Fi fallback for networks that block port 853. The phone can switch between the family filters (AdGuard Family, Cloudflare Family); off or a custom host **only over ADB**. |
 | **Play Store** | **Allow** or **Hide** (icon removed, can't open). *Suspend is not possible on this phone: the Play Store is Android's required package verifier, which Android never lets anyone pause. The app explains this and offers Hide.* |
 | **Install control** | **Approved apps only**: new installs are paused until you approve them (apps installed while the admin panel is unlocked are approved automatically). **Block all installs**: nothing can be installed, including over ADB. |
 | **Per-app control** | For any app: Hidden, Suspended, Block uninstall, Approved, plus silent **Uninstall** for user-installed apps and per-app permissions. |
@@ -466,15 +473,15 @@ Dashboard → **Social apps** (read-only). Every app on the built-in list in `So
 
 - **Installing a blocked app** (Play Store, APK, anything): it's **uninstalled straight away**, with a "… is not allowed" notification. Android can't show "not allowed" inside the Play Store without managed Google Play.
 - **A blocked app already on the phone** (when the block starts, after an update, a system app, or an app that was just unhidden) is **paused**: greyed out, can't be opened, its data is kept. Allowing it from the PC restores it as it was.
-- The screen lists the blocked apps on this phone, the allowed apps (WhatsApp, Snapchat, plus any allowed from the PC) and the PC commands (tap to copy).
+- The screen shows whether the block is on, the blocked apps on this phone, the current blocked list (without apps allowed from the PC) and the PC commands (tap to copy). It updates while open when the PC changes something.
 - **Nothing can be changed on the phone.** Allow or block one app, or turn the whole block off, with the commands in §0 J. Any app (also one not on the list) can be blocked from the PC by package name.
 - Updating from 2.x: social apps that are installed (e.g. Telegram, LinkedIn) are **paused, not deleted**.
 
 ### Websites
-Dashboard → **Websites** (read-only). 3.0 keeps **only the Private DNS filter**; the blocked-site list, quick-add presets, search keyword blocker, Chrome rules (incl. Allow only Chrome, SafeSites, SafeSearch, YouTube restricted, no incognito) and the filter guard were removed.
+Dashboard → **Websites**: switch between the family filters (AdGuard Family, Cloudflare Family), and see the site timer lock. The screen updates by itself while open. 3.0 keeps **only the Private DNS filter**; the blocked-site list, quick-add presets, search keyword blocker, Chrome rules (incl. Allow only Chrome, SafeSites, SafeSearch, YouTube restricted, no incognito) and the filter guard were removed.
 
 - **What it does:** forces the phone's Private DNS (DNS-over-TLS) to a filtering service and locks it. It works in every app and browser, incognito included.
-- **Which filter:** on the first start of 3.0, DeviceGuard takes the Private DNS host **already stored on the phone** (Settings → Private DNS, even if Private DNS was off); if none is stored, **AdGuard Family**. After that only the PC changes it (`DNS_SET` / `DNS_OFF`, §0 J), so a `DNS_OFF` stays off.
+- **Which filter:** on the first start of 3.0, DeviceGuard takes the Private DNS host **already stored on the phone** (Settings → Private DNS, even if Private DNS was off); if none is stored, **AdGuard Family**. After that it's switched between the family filters (AdGuard Family, Cloudflare Family) on the phone (*Choose the filter*), or set to any host or off from the PC (`DNS_SET` / `DNS_OFF`, §0 J). A `DNS_OFF` stays off until a filter is chosen.
 
   | Filter | Private DNS host | Blocks |
   |---|---|---|
@@ -608,7 +615,7 @@ MDM_App/
             ├── MainActivity.kt          PIN gate (setup/login) + tile dashboard + danger zone
             ├── AppsActivity.kt          Play Store tiles, install policy, RecyclerView app list, per-app dialog, uninstall
             ├── SocialActivity.kt        Social apps screen (read-only: status, blocked/allowed lists, PC commands)
-            ├── WebActivity.kt           Websites screen (read-only: Private DNS state, lock, fallback, PC commands)
+            ├── WebActivity.kt           Websites screen (switch family filters; Private DNS state, site timer lock, PC commands)
             ├── RestrictionsActivity.kt  Restriction switches (from RESTRICTION_GROUPS)
             ├── BloatActivity.kt         Bloatware tabs + per-app switches
             ├── AboutActivity.kt         App info and author
@@ -665,7 +672,7 @@ MDM_App/
 
 - **DevicePolicyManager stores most policies itself** (restrictions, hidden/suspended apps, Private DNS). Screens read the live state from `Mdm` and don't cache it.
 - **Prefs** stores only what DPM doesn't: PIN, the social allow/block lists, the daily limits, the DNS host, approved apps, schedules and feature flags. The PC-locked keys (`Prefs.ADB_ONLY_KEYS`) are written only by `AdbReceiver` and never exported or imported.
-- **Social apps and Websites screens are read-only.** Their policies change only through `AdbReceiver`, which is exported but protected by `android.permission.DUMP` (granted to the ADB shell, not to apps). Every action except `STATUS` needs Device Owner; the answer goes back as the broadcast's result data (`adb` prints `data="…"`).
+- **The Social apps screen is read-only, and Websites only switches between the family filters** (`PrivateDns.switchTo`). Everything else about these policies changes only through `AdbReceiver`, which is exported but protected by `android.permission.DUMP` (granted to the ADB shell, not to apps). Every action except `STATUS` needs Device Owner; the answer goes back as the broadcast's result data (`adb` prints `data="…"`).
 - **GuardService** runs only while it's needed (`GuardService.needed()` = social block on, approval mode, screen time, a DNS filter set, the Wi-Fi fallback active, or auto-update). Call `GuardService.refresh(ctx)` after changing any of them.
 - **Updating from 2.x:** `Mdm.ensureBaseline()` runs `Legacy.cleanup()`, which removes the old Chrome policies, unhides browsers and blocklist apps hidden by removed features (unless another feature still holds them), clears kiosk/lock task and deletes the old settings, once.
 
@@ -908,5 +915,6 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | 2026-11-26 | **v2.2 release (build 4):** published as GitHub release `build-4` for other devices: accessibility service removed (payment apps open again), keyword blocker through Chrome policy only, Play Store left alone. |
 | 2026-12-13 | **v3.0 (build 5): PC-locked policies.** **Social media block:** every app on a built-in list of ~40 social apps is uninstalled on install or paused if already there; WhatsApp and Snapchat allowed; allow/block one app or turn the block off only over ADB. **Snapchat limit** locked to 10 min/day (fails closed without usage access), changed only over ADB. **Websites** keeps only Private DNS: seeded from the host already stored on the phone, changed only over ADB (`DNS_SET` / `DNS_OFF`), Wi-Fi fallback switch over ADB. New `AdbReceiver` (DUMP-protected) with `STATUS`; **Remove Device Owner** moved to the PC (`RELEASE`). **Removed:** kiosk, Blocked apps, blocked-site list and presets, search keyword blocker, Chrome rules, Allow only Chrome, filter guard, Background apps (force stop / no background running) and `tools\background.ps1`, websites in schedules. On update, `Legacy.cleanup` clears their leftovers once. |
 | 2026-12-15 | **v3.1 (build 6): PC-locked daily limits.** The Snapchat limit is removed (Snapchat has no limit unless you add one; its old setting is cleared on update). **Daily limits for any app** are set in the app under Screen time and are locked: the app can only add a limit or make one shorter; removing, raising or extra time for a limited app is PC-only (`LIMIT_REMOVE`, `LIMIT_SET`, `LIMIT_EXTRA`). Without usage access limited apps stay paused (fail closed). Limits are no longer in profile export/import. `STATUS` lists each limit (package, minutes, used today, paused, extra time). New PC app **DeviceGuard Desktop** (`MDM_Desktop`) runs every PC command from a window. |
+| 2026-12-27 | **Not released yet (still 3.1, build 6; test builds only).** **Screen time** counted too little when an app moved between its own screens: every screen is now counted. **DeviceGuard's service** is started again when Android stops it. **Site timer lock** (`SiteLock.kt`, PC-only): Digital Wellbeing's limits for sites in Chrome can't be opened and changed. **Websites:** the filter can be switched on the phone between AdGuard Family and Cloudflare Family. **Social apps:** the fixed Allowed section is gone, and the lists follow PC changes. |
 
 © Sakthivel J

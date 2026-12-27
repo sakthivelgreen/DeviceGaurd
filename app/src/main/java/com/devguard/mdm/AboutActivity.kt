@@ -27,7 +27,7 @@ class AboutActivity : BaseActivity() {
                 text(
                     "• Social media block: every social app except WhatsApp and Snapchat (PC-locked)\n" +
                         "• Daily app limits: set here, removed or raised only from the PC (PC-locked)\n" +
-                        "• Website filter: Private DNS, locked (PC-locked)\n" +
+                        "• Website filter: Private DNS, locked on (switch between family filters; off or any other: PC only)\n" +
                         "• Screen time: daily limits, schedules, usage\n" +
                         "• Play Store control, approved-apps mode, hide / suspend / remove any app\n" +
                         "• Bloatware cleanup with Safe / Caution / Keep ratings\n" +

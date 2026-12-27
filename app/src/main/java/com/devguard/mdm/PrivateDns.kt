@@ -8,14 +8,16 @@ import android.os.SystemClock
 
 /**
  * The website filter: the phone's Private DNS (DNS-over-TLS) forced to a filtering resolver and locked.
- * Covers every app and browser. Since 3.0 it is set ONLY from the PC (AdbReceiver: DNS_SET / DNS_OFF);
- * the app shows it read-only, and GuardService puts it back whenever anything else changes it.
+ * Covers every app and browser. In the app it can only be switched between the family filters ([switchTo]);
+ * another host, or no filter, is PC-only (AdbReceiver: DNS_SET / DNS_OFF). GuardService puts it back whenever
+ * anything else changes it.
  *
  * On the first start of 3.0 the filter is taken from the phone itself: the Private DNS host already stored in
  * Android's settings ([ensureDefault]); AdGuard Family if none is stored.
  */
 object PrivateDns {
-    data class Provider(val name: String, val host: String?, val desc: String)
+    /** [onPhone]: the app may switch to it. Only filters that block adult content; the rest are PC-only. */
+    data class Provider(val name: String, val host: String?, val desc: String, val onPhone: Boolean = false)
 
     /** Used when the phone has no Private DNS host stored yet. */
     const val DEFAULT_HOST = "family.adguard-dns.com"
@@ -104,10 +106,12 @@ object PrivateDns {
 
     /**
      * Lock enforcement (call off the main thread: the Device Owner method checks the network): if Private DNS
-     * differs from the host set from the PC (e.g. changed in vivo Settings, which ignores the "Lock Private DNS"
+     * differs from the chosen host (e.g. changed in vivo Settings, which ignores the "Lock Private DNS"
      * restriction), put it back. With the one-time WRITE_SECURE_SETTINGS grant the setting is written directly;
      * without it the Device Owner method is used (at most every 30 s). Returns true if a change was reverted.
+     * Same lock as [apply]: otherwise it could see a switch half done and put the old filter back.
      */
+    @Synchronized
     fun enforce(c: Context): Boolean {
         val want = Prefs.privateDnsHost(c) ?: return false
         val m = Mdm(c)
@@ -145,10 +149,36 @@ object PrivateDns {
     /** Well-known filters, for readable names on the screen and in the README. Any DNS-over-TLS host works. */
     val PROVIDERS = listOf(
         Provider("Off", null, "Phone default, no filtering"),
-        Provider("Cloudflare Family", "family.cloudflare-dns.com", "Blocks adult content and malware"),
+        Provider("Cloudflare Family", "family.cloudflare-dns.com", "Blocks adult content and malware", onPhone = true),
         Provider("Cloudflare Security", "security.cloudflare-dns.com", "Blocks malware only"),
-        Provider("AdGuard Family", "family.adguard-dns.com", "Blocks adult content, ads and trackers; forces SafeSearch"),
+        Provider("AdGuard Family", "family.adguard-dns.com", "Blocks adult content, ads and trackers; forces SafeSearch", onPhone = true),
     )
+
+    /** The filters the app may switch between: the family ones, never "Off", malware-only or a custom host. */
+    val PHONE_CHOICES = PROVIDERS.filter { it.onPhone && it.host != null }
+
+    /** May the app (not the PC) set [host]? Pure (unit-tested). */
+    fun phoneMayChoose(host: String?) = host != null && PHONE_CHOICES.any { it.host == host }
+
+    /**
+     * Switches to another family filter from the app. Blocking (network check): call off the main thread.
+     * Returns a message. On a Wi-Fi that blocks the filter (fallback active) no filter can be tested, so the choice
+     * is saved and used as soon as a network allows it.
+     */
+    fun switchTo(c: Context, host: String): String {
+        if (!phoneMayChoose(host)) return "Only the family filters can be chosen on the phone"
+        if (!Mdm(c).isOwner) return "Device Owner required"
+        val name = providerName(host)
+        if (SmartDns.fallbackActive(c)) {
+            Prefs.setPrivateDnsHost(c, host)
+            Prefs.setStr(c, LAST_FAMILY, host)
+            SmartDns.checkNow(c)
+            if (SmartDns.fallbackActive(c)) return "$name is saved. It starts when you leave this Wi-Fi, which blocks the filter."
+            return "Filter switched to $name"
+        }
+        val msg = apply(c, host)
+        return if (Prefs.privateDnsHost(c) == host) "Filter switched to $name" else msg
+    }
 
     fun providerName(host: String?): String? = PROVIDERS.firstOrNull { it.host != null && it.host == host }?.name
 
@@ -171,15 +201,17 @@ object PrivateDns {
     const val ADB_OFF = "adb shell settings put global private_dns_mode opportunistic"
 
     /**
-     * Sets ([host]) or turns off (null) the filter. Called from the PC (AdbReceiver) and on the first start.
+     * Sets ([host]) or turns off (null) the filter. Called from the PC (AdbReceiver), on the first start and by [switchTo].
      * Blocking (network check): call off the main thread. Returns a message.
      * Uses the Device Owner API first; if Android refuses (Private Space = unaffiliated user),
      * writes the setting directly when the one-time ADB grant is present.
      * The host is remembered so GuardService can auto-revert edits (vivo Settings ignores the lock).
      */
+    @Synchronized
     fun apply(c: Context, host: String?): String {
         val m = Mdm(c)
         if (!m.isOwner) return "Device Owner required"
+        val wasFallback = SmartDns.fallbackActive(c)
         SmartDns.reset(c) // leave backup mode; the network check runs again for the new choice
         SmartDns.forgetNetworks(c)
         if (host == null) {
@@ -192,6 +224,22 @@ object PrivateDns {
             else "Couldn't turn it off. Run:\n$ADB_OFF"
         }
 
+        setHost(c, m, host)?.let { error ->
+            // The old filter stays. If this Wi-Fi blocks it, go back to Automatic, or the internet would stop here.
+            if (wasFallback && Prefs.privateDnsHost(c) != null) SmartDns.enterFallback(c)
+            return error
+        }
+        Prefs.setPrivateDnsHost(c, host)
+        if (PROVIDERS.any { it.host == host }) Prefs.setStr(c, LAST_FAMILY, host) // the family filter used last
+        runCatching { m.setRestriction(android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS, true) }
+        GuardService.refresh(c)
+        return if (canWrite(c)) "Private DNS filter set: $host (locked: any change on the phone is put back at once)."
+        else "Private DNS filter set: $host (locked: changes on the phone are put back, usually within a minute). " +
+            "For instant put-back on vivo, run the one-time command:\n$ADB_GRANT"
+    }
+
+    /** Tests [host] and stores it as Android's Private DNS. Returns null if done, or why not. */
+    private fun setHost(c: Context, m: Mdm, host: String): String? {
         val viaDpm: Int? = try {
             m.dpm.setGlobalPrivateDnsModeSpecifiedHost(m.admin, host)
         } catch (e: SecurityException) {
@@ -212,12 +260,6 @@ object PrivateDns {
             }
             else -> return "Couldn't set Private DNS"
         }
-        Prefs.setPrivateDnsHost(c, host)
-        if (PROVIDERS.any { it.host == host }) Prefs.setStr(c, LAST_FAMILY, host) // the family filter used last
-        runCatching { m.setRestriction(android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS, true) }
-        GuardService.refresh(c)
-        return if (canWrite(c)) "Private DNS filter set: $host (locked: any change on the phone is put back at once)."
-        else "Private DNS filter set: $host (locked: changes on the phone are put back, usually within a minute). " +
-            "For instant put-back on vivo, run the one-time command:\n$ADB_GRANT"
+        return null
     }
 }

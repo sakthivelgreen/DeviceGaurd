@@ -59,6 +59,15 @@
         <activity android:name=".SettingsActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".SocialActivity" android:exported="false" />
 
+        <!-- Notice shown over the home screen when Digital Wellbeing is opened while the site timers are locked. -->
+        <activity
+            android:name=".SiteLockedActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity="" />
+
         <receiver
             android:name=".AdminReceiver"
             android:exported="true"
@@ -96,6 +105,8 @@
                 <action android:name="com.devguard.mdm.LIMIT_SET" />
                 <action android:name="com.devguard.mdm.LIMIT_REMOVE" />
                 <action android:name="com.devguard.mdm.LIMIT_EXTRA" />
+                <action android:name="com.devguard.mdm.SITE_LOCK_ON" />
+                <action android:name="com.devguard.mdm.SITE_LOCK_OFF" />
                 <action android:name="com.devguard.mdm.DNS_SET" />
                 <action android:name="com.devguard.mdm.DNS_OFF" />
                 <action android:name="com.devguard.mdm.DNS_FALLBACK_ON" />
@@ -122,5 +133,21 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Device policy enforcement: blocking social media installs, screen-time limits and the Private DNS lock" />
         </service>
+
+        <!-- Bound by Android while the app is Device Owner: brings the app back after a low-memory kill. -->
+        <service
+            android:name=".OwnerService"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_SERVICE" />
+            </intent-filter>
+        </service>
+
+        <!-- Backup check every 15 minutes: starts GuardService if it isn't running. -->
+        <service
+            android:name=".GuardJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

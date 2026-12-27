@@ -34,7 +34,7 @@ class SettingsActivity : BaseActivity() {
             if (text == null) { toast("Couldn't read the file"); return@registerForActivityResult }
             // The PC-only settings (social media block, daily limits, Private DNS) are never in a profile (Prefs.ADB_ONLY_KEYS).
             confirm("Import this profile?", "Its restrictions, lists and schedules replace the current ones. Your PIN, the social media block, " +
-                "the daily limits and Private DNS stay as they are (only the PC changes them).", "Import") {
+                "the daily limits and Private DNS stay as they are (a profile can't change them).", "Import") {
                 toast("Importing…")
                 inBackground({ Profile.import(this, text) }) { msg -> toast(msg); render() }
             }

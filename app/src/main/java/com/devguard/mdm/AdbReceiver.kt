@@ -6,8 +6,8 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * PC-only controls (3.0). The social media block and the Private DNS filter can't be changed in the app; only
- * these ADB broadcasts change them. Daily app limits (3.1) are set in the app, but only these broadcasts remove
+ * PC-only controls (3.0). The social media block can't be changed in the app, and the Private DNS filter can
+ * only be switched between the family ones there; only these ADB broadcasts do the rest. Daily app limits (3.1) are set in the app, but only these broadcasts remove
  * or raise them or give a limited app extra time. Protected by android.permission.DUMP (manifest), which only
  * the ADB shell and the system hold, so other apps can't send them. Examples (full list: README §0 J):
  *
@@ -47,6 +47,11 @@ class AdbReceiver : BroadcastReceiver() {
             LIMIT_SET -> pkg(i)?.let { p -> minutes(i)?.let { limitSet(c, p, it) } ?: MIN_HELP } ?: PKG_HELP
             LIMIT_REMOVE -> pkg(i)?.let { limitRemove(c, it) } ?: PKG_HELP
             LIMIT_EXTRA -> pkg(i)?.let { p -> minutes(i)?.let { limitExtra(c, p, it) } ?: MIN_HELP } ?: PKG_HELP
+            SITE_LOCK_ON -> {
+                SiteLock.set(c, true)
+                "Site timers LOCKED: Digital Wellbeing can't be opened, its data and Chrome's can't be cleared, Chrome incognito is off." + watchNote(c)
+            }
+            SITE_LOCK_OFF -> { SiteLock.set(c, false); "Site timers unlocked: Digital Wellbeing can be opened to change them." }
             DNS_SET -> {
                 val host = i.getStringExtra("host")?.let { PrivateDns.normalizeHost(it) }
                 if (host == null) "Give the DNS-over-TLS host, e.g. --es host family.adguard-dns.com"
@@ -93,6 +98,9 @@ class AdbReceiver : BroadcastReceiver() {
     private fun accessNote(c: Context) =
         if (ScreenTime.hasUsageAccess(c)) "" else " Usage access is OFF, so apps with a limit stay paused until you run:\n${ScreenTime.ADB_USAGE}"
 
+    private fun watchNote(c: Context) =
+        if (ScreenTime.hasUsageAccess(c)) "" else " WARNING: usage access is OFF, so Digital Wellbeing can still be opened. Run:\n${ScreenTime.ADB_USAGE}"
+
     private fun status(c: Context): String {
         val m = Mdm(c)
         val v = runCatching { c.packageManager.getPackageInfo(c.packageName, 0) }.getOrNull()
@@ -121,6 +129,8 @@ class AdbReceiver : BroadcastReceiver() {
             }
         }
 
+        sb.append("Site timer lock: ${onOff(SiteLock.on(c))}${if (SiteLock.on(c)) watchNote(c) else ""}\n")
+
         val want = Prefs.privateDnsHost(c)
         val now = PrivateDns.currentHost(c)
         sb.append("Private DNS: ${want?.let { "$it (locked)" } ?: "OFF"} · Android now: ${now ?: "Automatic/off"}")
@@ -141,6 +151,8 @@ class AdbReceiver : BroadcastReceiver() {
         const val LIMIT_SET = "LIMIT_SET"
         const val LIMIT_REMOVE = "LIMIT_REMOVE"
         const val LIMIT_EXTRA = "LIMIT_EXTRA"
+        const val SITE_LOCK_ON = "SITE_LOCK_ON"
+        const val SITE_LOCK_OFF = "SITE_LOCK_OFF"
         const val DNS_SET = "DNS_SET"
         const val DNS_OFF = "DNS_OFF"
         const val DNS_FALLBACK_ON = "DNS_FALLBACK_ON"
@@ -149,7 +161,7 @@ class AdbReceiver : BroadcastReceiver() {
 
         val ACTIONS = setOf(
             STATUS, SOCIAL_BLOCK_ON, SOCIAL_BLOCK_OFF, SOCIAL_ALLOW, SOCIAL_BLOCK, LIMIT_SET, LIMIT_REMOVE, LIMIT_EXTRA,
-            DNS_SET, DNS_OFF, DNS_FALLBACK_ON, DNS_FALLBACK_OFF, RELEASE,
+            SITE_LOCK_ON, SITE_LOCK_OFF, DNS_SET, DNS_OFF, DNS_FALLBACK_ON, DNS_FALLBACK_OFF, RELEASE,
         )
 
         private const val PKG_HELP = "Give the app's package name, e.g. --es pkg com.instagram.android"

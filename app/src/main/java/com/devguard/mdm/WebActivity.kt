@@ -2,15 +2,61 @@
 package com.devguard.mdm
 
 /**
- * Websites: the Private DNS filter only (3.0 removed the site list, keyword blocker and Chrome rules).
- * Read-only: the filter is set and changed from the PC (AdbReceiver: DNS_SET / DNS_OFF / DNS_FALLBACK_*),
- * and any change made on the phone is put back by GuardService.
+ * Websites: the Private DNS filter and the site timer lock. Here the filter can only be switched between the
+ * family ones (PrivateDns.switchTo); a custom host, turning it off, the Wi-Fi fallback and the site timer lock
+ * are PC-only (AdbReceiver). Redraws while open when any of it changes (PC command, Wi-Fi fallback, put-back).
  */
 class WebActivity : BaseActivity() {
 
+    private var switching: String? = null // host being switched to
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val redraw = Runnable { if (!isFinishing && !isDestroyed) render() }
+    private val prefsWatch = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in WATCHED) redrawSoon()
+    }
+    private val dnsWatch = object : android.database.ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) = redrawSoon()
+    }
+
+    /** One redraw for several changes in a row (a switch writes three settings). */
+    private fun redrawSoon() {
+        handler.removeCallbacks(redraw)
+        handler.postDelayed(redraw, 200)
+    }
+
     override fun onResume() {
         super.onResume()
-        if (!isFinishing) render()
+        if (isFinishing) return
+        Prefs.watch(this, prefsWatch)
+        for (key in listOf("private_dns_mode", "private_dns_specifier"))
+            contentResolver.registerContentObserver(android.provider.Settings.Global.getUriFor(key), false, dnsWatch)
+        render()
+    }
+
+    override fun onPause() {
+        Prefs.unwatch(this, prefsWatch)
+        contentResolver.unregisterContentObserver(dnsWatch)
+        handler.removeCallbacks(redraw)
+        super.onPause()
+    }
+
+    private fun switchTo(p: PrivateDns.Provider) {
+        val host = p.host ?: return
+        confirm("Switch to ${p.name}?", "${p.desc}.\n\nWebsites are filtered by this service in every app and browser.", "Switch") {
+            if (switching != null) return@confirm
+            switching = host
+            render()
+            val app = applicationContext
+            inBackground({ runCatching { PrivateDns.switchTo(app, host) }.getOrElse { "Couldn't switch: ${it.message ?: it.javaClass.simpleName}" } }) { msg ->
+                switching = null
+                toast(msg)
+                render()
+            }
+        }
+    }
+
+    private companion object {
+        val WATCHED = setOf(Prefs.K_PRIVATE_DNS_HOST, Prefs.DNS_FALLBACK, Prefs.SMART_DNS_OFF, SiteLock.KEY)
     }
 
     private fun render() {
@@ -19,7 +65,7 @@ class WebActivity : BaseActivity() {
         val now = PrivateDns.currentHost(this)
         val backup = SmartDns.fallbackActive(this)
         val canWrite = PrivateDns.canWrite(this)
-        scrollPage("Websites", back = true, subtitle = "Private DNS filter") {
+        scrollPage("Websites", back = true, subtitle = "Private DNS filter and site timers") {
             if (!owner) card { text("⚠️ Device Owner required", 14f, bold = true, color = Palette.ORANGE) }
             statusCard(
                 ok = want != null && !backup,
@@ -28,13 +74,13 @@ class WebActivity : BaseActivity() {
                     backup -> "Filter paused on this Wi-Fi"
                     else -> "Private DNS filter on"
                 },
-                detail = "🔒 Locked: can only be changed from the PC (ADB)",
+                detail = "🔒 Locked on: choose a filter below. Only the PC can turn it off",
                 pills = listOfNotNull(want?.let { PrivateDns.providerName(it) ?: it }, if (canWrite) "Instant put-back" else null),
             )
 
             card("Private DNS") {
                 text("Forces the phone's Private DNS (DNS-over-TLS) to a filtering service and locks it. Works in every app and browser.", 13f).alpha = 0.8f
-                text("Set from the PC: " + (want?.let { h -> PrivateDns.providerName(h)?.let { "$it ($h)" } ?: h } ?: "Off"), 15f, bold = true)
+                text("Filter: " + (want?.let { h -> PrivateDns.providerName(h)?.let { "$it ($h)" } ?: h } ?: "Off"), 15f, bold = true)
                 text(
                     "Android is using now: " + when {
                         now != null -> now
@@ -56,6 +102,20 @@ class WebActivity : BaseActivity() {
                 ).alpha = 0.7f
             }
 
+            if (owner) card("Choose the filter") {
+                text("Switch between these filters here. Another DNS, or no filter, needs the PC.", 13f).alpha = 0.8f
+                PrivateDns.PHONE_CHOICES.forEach { p ->
+                    val current = p.host == want
+                    val label = when {
+                        switching == p.host -> "Switching to ${p.name}…"
+                        current -> "✓ ${p.name}"
+                        else -> p.name
+                    }
+                    addView(context.materialButton(label, outlined = !current) { if (!current) switchTo(p) }.apply { isEnabled = switching == null })
+                    text(p.desc, 12f).alpha = 0.7f
+                }
+            }
+
             if (!canWrite) card("One-time setup (PC)") {
                 text(
                     "Lets DeviceGuard put Private DNS back instantly (vivo Settings ignores Android's lock)" +
@@ -65,13 +125,21 @@ class WebActivity : BaseActivity() {
                 commandRow("Run once:", PrivateDns.ADB_GRANT)
             }
 
-            card("Change from the PC (ADB)") {
+            card("PC only (ADB)") {
                 text("USB debugging on, phone connected. Tap a command to copy it.", 12f).alpha = 0.7f
-                commandRow("Set (or change) the filter:", AdbReceiver.command(AdbReceiver.DNS_SET, "--es host family.adguard-dns.com"))
+                commandRow("Set any filter (also a custom host):", AdbReceiver.command(AdbReceiver.DNS_SET, "--es host family.adguard-dns.com"))
                 commandRow("Turn the filter off:", AdbReceiver.command(AdbReceiver.DNS_OFF))
                 commandRow("Wi-Fi fallback off (filter on every network):", AdbReceiver.command(AdbReceiver.DNS_FALLBACK_OFF))
                 commandRow("Wi-Fi fallback on:", AdbReceiver.command(AdbReceiver.DNS_FALLBACK_ON))
-                text("Filters: " + PrivateDns.PROVIDERS.filter { it.host != null }.joinToString(" · ") { "${it.name}: ${it.host}" }, 12f).alpha = 0.7f
+            }
+
+            card("Site timers (Digital Wellbeing)") {
+                val locked = SiteLock.on(context)
+                text(if (locked) "🔒 Locked" else "Not locked", 15f, bold = true, color = if (locked) Palette.GREEN else Palette.ORANGE)
+                text("Set daily limits for sites in Digital Wellbeing → Dashboard → Chrome, then lock them from the PC. While locked, " +
+                    "Digital Wellbeing can't be opened and Chrome has no incognito mode. Chrome only.", 13f).alpha = 0.8f
+                commandRow("Lock:", AdbReceiver.command(AdbReceiver.SITE_LOCK_ON))
+                commandRow("Unlock (to change a timer):", AdbReceiver.command(AdbReceiver.SITE_LOCK_OFF))
             }
 
             text("Tip: browsers cache lookups. If a blocked site still opens, close and reopen the browser.", 12f).alpha = 0.6f

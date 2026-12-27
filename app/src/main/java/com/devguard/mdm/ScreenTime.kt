@@ -156,42 +156,79 @@ object ScreenTime {
 
     private const val LOOKBACK_MS = 12 * 3600_000L
     private const val FULL_READ_MS = 10 * 60_000L
+    private const val LATE_STOP_MS = 10_000L
 
     private fun usageBetween(c: Context, start: Long, end: Long): Map<String, Long> {
         if (!hasUsageAccess(c)) return emptyMap()
         // B-09: start reading 12 h early, so an app already on screen at [start] (e.g. open at midnight) is seen;
         // only the part inside [start, end] is counted.
-        val open = HashMap<String, Long>()
-        val total = HashMap<String, Long>()
-        readEvents(c, start - LOOKBACK_MS, end, start, open, total)
-        return withOpen(total, open, start, end)
+        val tally = Tally(start)
+        readEvents(c, start - LOOKBACK_MS, end, tally)
+        return tally.until(end)
     }
 
-    /**
-     * Adds the foreground time in usage events [from, to) to [total], counting only time after [start].
-     * [open] holds apps on screen (package → since when) and carries over between calls.
-     */
-    private fun readEvents(c: Context, from: Long, to: Long, start: Long, open: MutableMap<String, Long>, total: MutableMap<String, Long>) {
+    /** Feeds the usage events [from, to) to [tally], which carries over between calls. */
+    private fun readEvents(c: Context, from: Long, to: Long, tally: Tally) {
         if (to <= from) return
         val events = c.getSystemService(UsageStatsManager::class.java).queryEvents(from, to)
         val e = UsageEvents.Event()
         while (events.hasNextEvent()) {
             events.getNextEvent(e)
-            when (e.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> open.putIfAbsent(e.packageName, e.timeStamp)
-                UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED -> open.remove(e.packageName)?.let {
-                    val d = e.timeStamp - maxOf(it, start)
-                    if (d > 0) total[e.packageName] = (total[e.packageName] ?: 0L) + d
-                }
-            }
+            tally.add(e.eventType, e.packageName, e.className, e.timeStamp)
         }
     }
 
-    /** [total] plus the time apps still on screen have been open (after [start]) until [now]. */
-    private fun withOpen(total: Map<String, Long>, open: Map<String, Long>, start: Long, now: Long): Map<String, Long> {
-        val r = HashMap(total)
-        open.forEach { (p, t) -> val d = now - maxOf(t, start); if (d > 0) r[p] = (r[p] ?: 0L) + d }
-        return r
+    /**
+     * Foreground time per app after [start]. Pure (no Android calls), so it can be unit-tested.
+     *
+     * Tracks each screen (activity) of an app, not just the app: moving from screen A to B is logged as
+     * "A paused, B resumed, A stopped", and that late stop of A must not end the time of B.
+     */
+    internal class Tally(private val start: Long) {
+        private val total = HashMap<String, Long>()
+        private val since = HashMap<String, Long>()                       // app → on screen since
+        private val screens = HashMap<String, HashMap<String, Long>>()    // app → its open screens → resumed at
+        private val pausedAt = HashMap<Pair<String, String>, Long>()      // screen → last pause
+
+        fun add(type: Int, pkg: String?, cls: String?, time: Long) {
+            if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE) { // screen off: nothing is in use
+                since.keys.toList().forEach { close(it, time) }
+                return
+            }
+            if (pkg == null) return
+            val screen = cls ?: ""
+            when (type) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    screens.getOrPut(pkg) { HashMap() }[screen] = time
+                    since.putIfAbsent(pkg, time)
+                }
+                UsageEvents.Event.ACTIVITY_PAUSED -> { pausedAt[pkg to screen] = time; leave(pkg, screen, time) }
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    // The same screen opened again on top of itself: this is the late stop of the old copy.
+                    val resumed = screens[pkg]?.get(screen) ?: return
+                    val reopened = pausedAt[pkg to screen]?.let { resumed - it < LATE_STOP_MS } == true
+                    if (!(reopened && time - resumed < LATE_STOP_MS)) leave(pkg, screen, time)
+                }
+            }
+        }
+
+        private fun leave(pkg: String, screen: String, time: Long) {
+            val open = screens[pkg] ?: return
+            if (open.remove(screen) != null && open.isEmpty()) close(pkg, time)
+        }
+
+        private fun close(pkg: String, time: Long) {
+            screens.remove(pkg)
+            val d = time - maxOf(since.remove(pkg) ?: return, start)
+            if (d > 0) total[pkg] = (total[pkg] ?: 0L) + d
+        }
+
+        /** The total, plus the time apps still on screen have been open until [now]. */
+        fun until(now: Long): Map<String, Long> {
+            val r = HashMap(total)
+            since.forEach { (p, t) -> val d = now - maxOf(t, start); if (d > 0) r[p] = (r[p] ?: 0L) + d }
+            return r
+        }
     }
 
     /**
@@ -204,17 +241,16 @@ object ScreenTime {
         private var dayStart = 0L
         private var readUntil = 0L
         private var fullAt = 0L
-        private val total = HashMap<String, Long>()
-        private val open = HashMap<String, Long>()
+        private var tally = Tally(0L)
 
         @Synchronized
         fun get(c: Context, start: Long, now: Long): Map<String, Long> {
             if (start != dayStart || now < readUntil || now - fullAt > FULL_READ_MS) {
-                dayStart = start; readUntil = start - LOOKBACK_MS; fullAt = now; total.clear(); open.clear()
+                dayStart = start; readUntil = start - LOOKBACK_MS; fullAt = now; tally = Tally(start)
             }
-            readEvents(c, readUntil, now, start, open, total)
+            readEvents(c, readUntil, now, tally)
             readUntil = now
-            return withOpen(total, open, start, now)
+            return tally.until(now)
         }
     }
 
