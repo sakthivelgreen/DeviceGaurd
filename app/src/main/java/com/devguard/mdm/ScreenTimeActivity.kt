@@ -162,8 +162,9 @@ class ScreenTimeActivity : BaseActivity() {
             until > 0 -> " · extra time until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(until))
             else -> ""
         }
-        val pct = if (limit != null) (used * 100 / (limit * 60_000L)).toInt() else 0
-        col.addView(bar(label(pkg), ScreenTime.fmt(used) + (limit?.let { " / $it min" } ?: "") + status, if (limit != null) pct else 0,
+        val today = limit?.let { ScreenTime.limitToday(this@ScreenTimeActivity, pkg, it) }
+        val pct = if (today != null) (used * 100 / (today * 60_000L)).toInt() else 0
+        col.addView(bar(label(pkg), ScreenTime.fmt(used) + (today?.let { " / $it min" + if (it > limit) " (extra time today)" else "" } ?: "") + status, if (limit != null) pct else 0,
             if (pct >= 100) Palette.RED else if (pct >= 80) Palette.ORANGE else Palette.GREEN))
         addView(col, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         setOnClickListener { appMenu(pkg) }

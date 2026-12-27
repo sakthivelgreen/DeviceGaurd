@@ -102,6 +102,10 @@
                 <action android:name="com.devguard.mdm.SOCIAL_BLOCK_OFF" />
                 <action android:name="com.devguard.mdm.SOCIAL_ALLOW" />
                 <action android:name="com.devguard.mdm.SOCIAL_BLOCK" />
+                <action android:name="com.devguard.mdm.APP_BLOCK" />
+                <action android:name="com.devguard.mdm.APP_UNBLOCK" />
+                <action android:name="com.devguard.mdm.TOR_BLOCK_ON" />
+                <action android:name="com.devguard.mdm.TOR_BLOCK_OFF" />
                 <action android:name="com.devguard.mdm.LIMIT_SET" />
                 <action android:name="com.devguard.mdm.LIMIT_REMOVE" />
                 <action android:name="com.devguard.mdm.LIMIT_EXTRA" />

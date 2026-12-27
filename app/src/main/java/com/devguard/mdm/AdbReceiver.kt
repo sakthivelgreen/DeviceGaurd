@@ -44,6 +44,13 @@ class AdbReceiver : BroadcastReceiver() {
             SOCIAL_BLOCK_OFF -> SocialBlock.setEnabled(c, false)
             SOCIAL_ALLOW -> pkg(i)?.let { SocialBlock.allow(c, it) } ?: PKG_HELP
             SOCIAL_BLOCK -> pkg(i)?.let { SocialBlock.block(c, it) } ?: PKG_HELP
+            APP_BLOCK -> pkg(i)?.let { p ->
+                AppBlock.block(c, p)?.let { "Error: $it" }
+                    ?: "${Apps.label(c, p)} ($p) is blocked. ${if (SocialBlock.isInstalled(c, p)) "It's paused now (its data is kept)." else "It isn't on the phone: it will be removed if it's installed."}"
+            } ?: PKG_HELP
+            APP_UNBLOCK -> pkg(i)?.let { AppBlock.unblock(c, it) } ?: PKG_HELP
+            TOR_BLOCK_ON -> AppBlock.setTor(c, true)
+            TOR_BLOCK_OFF -> AppBlock.setTor(c, false)
             LIMIT_SET -> pkg(i)?.let { p -> minutes(i)?.let { limitSet(c, p, it) } ?: MIN_HELP } ?: PKG_HELP
             LIMIT_REMOVE -> pkg(i)?.let { limitRemove(c, it) } ?: PKG_HELP
             LIMIT_EXTRA -> pkg(i)?.let { p -> minutes(i)?.let { limitExtra(c, p, it) } ?: MIN_HELP } ?: PKG_HELP
@@ -91,8 +98,9 @@ class AdbReceiver : BroadcastReceiver() {
     }
 
     private fun limitExtra(c: Context, pkg: String, min: Int): String {
-        ScreenTime.allowFor(c, pkg, min, fromPc = true)
-        return "${Apps.label(c, pkg)} may run for $min more minutes, even past its limit or a schedule."
+        val today = ScreenTime.addExtra(c, pkg, min)
+            ?: return "${Apps.label(c, pkg)} may run for $min more minutes, even in a schedule (it has no daily limit)."
+        return "${Apps.label(c, pkg)} has $min more minutes today: ${ScreenTime.fmt(today * 60_000L)} in total. The daily limit is back tomorrow." + accessNote(c)
     }
 
     private fun accessNote(c: Context) =
@@ -114,7 +122,9 @@ class AdbReceiver : BroadcastReceiver() {
         val onPhone = SocialBlock.blockedInstalled(c)
         sb.append("  blocked apps on the phone (paused): ${if (onPhone.isEmpty()) "none" else onPhone.joinToString { SocialBlock.label(c, it) }}\n")
 
-        // One line per limit: "  <package> (<name>): N min/day · used today: … [· paused] [· extra time until HH:MM]"
+        sb.append(AppBlock.status(c))
+
+        // One line per limit: "  <package> (<name>): N min/day · used today: … [· limit today: N min] [· paused] [· extra time until HH:MM]"
         val limits = ScreenTime.limits(c)
         sb.append("Daily limits: ${limits.size}")
         sb.append(" · usage access: ${if (ScreenTime.hasUsageAccess(c)) "yes" else "NO (run: ${ScreenTime.ADB_USAGE})"}\n")
@@ -123,6 +133,8 @@ class AdbReceiver : BroadcastReceiver() {
             val paused = Prefs.stSuspended(c)
             limits.toSortedMap().forEach { (p, min) ->
                 sb.append("  $p (${Apps.label(c, p)}): $min min/day · used today: ${ScreenTime.fmt(usage[p] ?: 0L)}")
+                val todayMin = ScreenTime.limitToday(c, p, min)
+                if (todayMin > min) sb.append(" · limit today: $todayMin min")
                 if (p in paused) sb.append(" · paused")
                 ScreenTime.allowedUntil(c, p).takeIf { it > 0 }?.let { sb.append(" · extra time until ${ScreenTime.clock(it)}") }
                 sb.append("\n")
@@ -148,6 +160,10 @@ class AdbReceiver : BroadcastReceiver() {
         const val SOCIAL_BLOCK_OFF = "SOCIAL_BLOCK_OFF"
         const val SOCIAL_ALLOW = "SOCIAL_ALLOW"
         const val SOCIAL_BLOCK = "SOCIAL_BLOCK"
+        const val APP_BLOCK = "APP_BLOCK"
+        const val APP_UNBLOCK = "APP_UNBLOCK"
+        const val TOR_BLOCK_ON = "TOR_BLOCK_ON"
+        const val TOR_BLOCK_OFF = "TOR_BLOCK_OFF"
         const val LIMIT_SET = "LIMIT_SET"
         const val LIMIT_REMOVE = "LIMIT_REMOVE"
         const val LIMIT_EXTRA = "LIMIT_EXTRA"
@@ -160,7 +176,8 @@ class AdbReceiver : BroadcastReceiver() {
         const val RELEASE = "RELEASE"
 
         val ACTIONS = setOf(
-            STATUS, SOCIAL_BLOCK_ON, SOCIAL_BLOCK_OFF, SOCIAL_ALLOW, SOCIAL_BLOCK, LIMIT_SET, LIMIT_REMOVE, LIMIT_EXTRA,
+            STATUS, SOCIAL_BLOCK_ON, SOCIAL_BLOCK_OFF, SOCIAL_ALLOW, SOCIAL_BLOCK,
+            APP_BLOCK, APP_UNBLOCK, TOR_BLOCK_ON, TOR_BLOCK_OFF, LIMIT_SET, LIMIT_REMOVE, LIMIT_EXTRA,
             SITE_LOCK_ON, SITE_LOCK_OFF, DNS_SET, DNS_OFF, DNS_FALLBACK_ON, DNS_FALLBACK_OFF, RELEASE,
         )
 

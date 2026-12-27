@@ -133,6 +133,25 @@ class LogicTest {
         assertTrue(ScreenTime.appMayChange(null, null)) // nothing to remove
     }
 
+    @Test fun extraTimeIsAddedToTodaysLimit() {
+        val min = 60_000L
+        assertEquals(75, ScreenTime.withExtra(45, 10 * min, 30))      // before the limit: 45 + 30
+        assertEquals(87, ScreenTime.withExtra(45, 57 * min, 30))      // already past it: 30 more from now
+        assertEquals(88, ScreenTime.withExtra(45, 57 * min + 1, 30))  // a started minute isn't taken away
+        assertEquals(90, ScreenTime.withExtra(75, 50 * min, 15))      // twice: it adds up
+    }
+
+    // ---------- AppBlock: finding Tor ----------
+    @Test fun torAppsAreRecognised() {
+        listOf("org.torproject.torbrowser", "org.torproject.torbrowser_alpha", "org.torproject.android", "org.torproject.vpn")
+            .forEach { assertTrue(it, AppBlock.isTorPackage(it)) }
+        listOf("com.utorrent.client", "org.torprojectx.app", "com.android.chrome").forEach { assertFalse(it, AppBlock.isTorPackage(it)) }
+        listOf("lib/arm64-v8a/libTor.so", "lib/arm64-v8a/libtor.so", "lib/x86_64/libarti_mobile.so", "lib/arm64-v8a/libonionmasq_mobile.so")
+            .forEach { assertTrue(it, AppBlock.isTorLibrary(it)) }
+        listOf("lib/arm64-v8a/libtorrent.so", "lib/arm64-v8a/libtorch.so", "lib/arm64-v8a/libarticle.so", "assets/libtor.so.txt")
+            .forEach { assertFalse(it, AppBlock.isTorLibrary(it)) }
+    }
+
     // ---------- PrivateDns.phoneMayChoose ----------
     @Test fun phoneSwitchesOnlyBetweenFamilyFilters() {
         assertEquals(setOf("family.adguard-dns.com", "family.cloudflare-dns.com"), PrivateDns.PHONE_CHOICES.map { it.host }.toSet())

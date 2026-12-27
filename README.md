@@ -1,7 +1,7 @@
 # DeviceGuard MDM
 
 **Author:** Sakthivel J
-**Package:** `com.devguard.mdm` · **Version:** 3.0 (versionCode 5) · **Min Android:** 10 (API 29) · **Target/Compile:** Android 16 (API 36)
+**Package:** `com.devguard.mdm` · **Version:** 3.2 (versionCode 7) · **Min Android:** 10 (API 29) · **Target/Compile:** Android 16 (API 36)
 **Language:** Kotlin · **UI:** Android Views built in code (no XML layouts) with Material 3 components
 
 DeviceGuard MDM is a single-phone Mobile Device Management app. It runs as Android **Device Owner**, which lets it block social media apps, put locked daily limits on apps, force a Private DNS website filter, control the Play Store and apps, lock down device settings and clean up bloatware. You manage the phone behind an admin PIN; no server is needed.
@@ -193,12 +193,23 @@ $r   = "com.devguard.mdm/.AdbReceiver"
 ```
 An app that's installed when it gets blocked is **paused** (data kept); a blocked app that gets **installed** is removed at once.
 
+**Blocked apps and Tor** (an app can be blocked on the phone too, but only these commands unblock it):
+```powershell
+& $adb shell am broadcast -a com.devguard.mdm.APP_BLOCK     -n $r --es pkg com.example.app   # package name or Play Store link; needn't be installed
+& $adb shell am broadcast -a com.devguard.mdm.APP_UNBLOCK   -n $r --es pkg com.example.app
+& $adb shell am broadcast -a com.devguard.mdm.TOR_BLOCK_OFF -n $r                            # Tor is blocked by default
+& $adb shell am broadcast -a com.devguard.mdm.TOR_BLOCK_ON  -n $r
+```
+A blocked app on the phone is paused (data kept); one that gets installed is removed at once. Tor Browser, Orbot and Tor VPN are removed when installed; ones already there, and other apps that contain Tor's engine, are paused.
+
 **Daily app limits** (3.1; set in the app under Screen time; reset at midnight). `STATUS` lists each limit with its package name:
 ```powershell
 & $adb shell am broadcast -a com.devguard.mdm.LIMIT_REMOVE -n $r --es pkg com.google.android.youtube                 # REMOVE a limit
 & $adb shell am broadcast -a com.devguard.mdm.LIMIT_SET    -n $r --es pkg com.google.android.youtube --ei minutes 90  # SET / RAISE / lower (1–1440)
 & $adb shell am broadcast -a com.devguard.mdm.LIMIT_EXTRA  -n $r --es pkg com.google.android.youtube --ei minutes 30  # EXTRA TIME today
 ```
+Extra time is added to today's limit and counted as time in the app, so it doesn't run out while the app is closed; it adds up if given twice. An app without a daily limit gets clock time instead (for schedules).
+
 The Snapchat limit of 3.0 is gone: Snapchat has no limit unless you add one.
 
 **Private DNS filter** (on by default: the host that was stored on the phone, otherwise AdGuard Family):
@@ -227,6 +238,8 @@ The Snapchat limit of 3.0 is gone: Snapchat has no limit unless you add one.
 |---|---|---|
 | Social media block (all) | `SOCIAL_BLOCK_ON` | `SOCIAL_BLOCK_OFF` |
 | One app | `SOCIAL_BLOCK --es pkg <package>` | `SOCIAL_ALLOW --es pkg <package>` |
+| Block any app | app, or `APP_BLOCK --es pkg <package>` | `APP_UNBLOCK --es pkg <package>` |
+| Tor block | `TOR_BLOCK_ON` | `TOR_BLOCK_OFF` |
 | Daily limit (one app) | app, or `LIMIT_SET --es pkg <package> --ei minutes N` | `LIMIT_REMOVE --es pkg <package>` |
 | Private DNS filter | `DNS_SET --es host <host>` | `DNS_OFF` |
 | Wi-Fi fallback | `DNS_FALLBACK_ON` | `DNS_FALLBACK_OFF` |
@@ -238,8 +251,10 @@ Example `STATUS` answer:
 Broadcast completed: result=0, data="DeviceGuard 3.1 (6) · Device Owner: yes
 Social media block: ON · allowed: WhatsApp, Snapchat
   blocked apps on the phone (paused): LinkedIn, Telegram
+Blocked apps: 1 · Tor block: ON
+  com.example.app (Example) · paused
 Daily limits: 2 · usage access: yes
-  com.google.android.youtube (YouTube): 60 min/day · used today: 1 h 2 min · paused
+  com.google.android.youtube (YouTube): 60 min/day · used today: 1 h 2 min · limit today: 90 min
   com.snapchat.android (Snapchat): 30 min/day · used today: 12 min
 Private DNS: family.adguard-dns.com (locked) · Android now: family.adguard-dns.com · fallback: ON · WRITE_SECURE_SETTINGS: yes"
 ```
@@ -255,6 +270,8 @@ Private DNS: family.adguard-dns.com (locked) · Android now: family.adguard-dns.
 |---|---|
 | **Dashboard** | Gradient status card (protected / setup needed) with pills (social block, app limits, DNS, restriction count) and rounded square tiles in 3 columns. **Manage:** Apps, Social apps, Websites, Screen time, Restrictions, Bloatware, Settings. **Quick actions:** Lock now, Reboot, Lock panel. **Danger zone** button. |
 | **Social media block** 🔒 | Every social media app on the built-in list (Instagram, Facebook, Messenger, Threads, X, TikTok, Reddit, Pinterest, LinkedIn, Discord, Telegram, ShareChat, Moj, Josh…) is blocked; **WhatsApp and Snapchat are allowed**. A blocked app that gets installed is **uninstalled at once**; one that was already on the phone is **paused** (data kept). Changed **only over ADB** (§0 J). |
+| **Block app** 🔒 | Any app, from Apps → tap it → Actions… → Block app, or by a pasted Play Store link even if it isn't installed. Only ADB unblocks it. |
+| **Tor block** 🔒 | On by default: Tor Browser, Orbot, Tor VPN and apps that contain Tor's engine. Changed only over ADB. Not covered: apps inside Android's Private Space, and Tor built by hand in a terminal app. |
 | **Daily limits** 🔒 | Set a daily limit for any app in Screen time (paused until midnight after that). In the app a limit can only be added or made shorter; only ADB removes or raises it or gives extra time. |
 | **Website filter** 🔒 | Private DNS forced to a filtering resolver and locked; the host stored on the phone is used (AdGuard Family if none). Wi-Fi fallback for networks that block port 853. The phone can switch between the family filters (AdGuard Family, Cloudflare Family); off or a custom host **only over ADB**. |
 | **Play Store** | **Allow** or **Hide** (icon removed, can't open). *Suspend is not possible on this phone: the Play Store is Android's required package verifier, which Android never lets anyone pause. The app explains this and offers Hide.* |
@@ -457,7 +474,8 @@ Open **DeviceGuard MDM** and enter the PIN. The session locks after 5 minutes of
 - **Approved apps only:** everything installed when you switch it on counts as approved. Later installs are paused, and you approve them by tapping the app and ticking **Approved**. Apps you install within 5 minutes of entering the PIN are approved automatically.
 - **Block all installs:** blocks every install.
 - **Tap an app** for checkboxes: Hidden, Suspended, Block uninstall, Approved. **Actions…** → Permissions…, plus **Uninstall** (silent) for user apps or a link to **Bloatware** for system apps.
-- Row tags: HIDDEN, SUSPENDED, NO-UNINSTALL, **SOCIAL-BLOCKED** (paused by the social media block), **LIMIT-LOCKED** (has a daily limit, which only the PC removes), UNAPPROVED, system. Unticking *Suspended* on a social-blocked app only removes your own pause; the app says "Still paused by: Social media block".
+- **Blocked apps 🔒:** *Block by Play Store link* (paste a link or package name; the app needn't be installed), or tap an app → **Actions…** → **Block app**. Only the PC can unblock it (§0 J).
+- Row tags: HIDDEN, SUSPENDED, NO-UNINSTALL, **BLOCKED (PC unlock only)**, **SOCIAL-BLOCKED** (paused by the social media block), **LIMIT-LOCKED** (has a daily limit, which only the PC removes), UNAPPROVED, system. Unticking *Suspended* on a social-blocked app only removes your own pause; the app says "Still paused by: Social media block".
 - **Show system apps** includes built-in apps.
 
 ### Social apps (PC-locked)
@@ -621,6 +639,7 @@ MDM_App/
             ├── AboutActivity.kt         App info and author
             ├── Mdm.kt                   AdminReceiver, RESTRICTION_GROUPS, Mdm (DevicePolicyManager wrapper), releaseAll()
             ├── AdbReceiver.kt           PC-only controls (DUMP-protected broadcasts): social block, daily limits, DNS, release, status
+            ├── AppBlock.kt              Block app (PC-only unblock) and the Tor block: lists, Tor detection, sweep(), onInstalled()
             ├── SocialBlock.kt           Social media block: built-in list, PC allow/block lists, sweep(), onInstalled()
             ├── Legacy.kt                One-time cleanup of removed 2.x features on update (Chrome policies, hidden browsers, kiosk, old keys)
             ├── PrivateDns.kt            Private DNS filter: seed from the phone's stored host, apply(), direct write, enforce() lock
@@ -915,6 +934,6 @@ Create `res/drawable/ic_name.xml` as a 24dp vector with a white fill (copy any `
 | 2026-11-26 | **v2.2 release (build 4):** published as GitHub release `build-4` for other devices: accessibility service removed (payment apps open again), keyword blocker through Chrome policy only, Play Store left alone. |
 | 2026-12-13 | **v3.0 (build 5): PC-locked policies.** **Social media block:** every app on a built-in list of ~40 social apps is uninstalled on install or paused if already there; WhatsApp and Snapchat allowed; allow/block one app or turn the block off only over ADB. **Snapchat limit** locked to 10 min/day (fails closed without usage access), changed only over ADB. **Websites** keeps only Private DNS: seeded from the host already stored on the phone, changed only over ADB (`DNS_SET` / `DNS_OFF`), Wi-Fi fallback switch over ADB. New `AdbReceiver` (DUMP-protected) with `STATUS`; **Remove Device Owner** moved to the PC (`RELEASE`). **Removed:** kiosk, Blocked apps, blocked-site list and presets, search keyword blocker, Chrome rules, Allow only Chrome, filter guard, Background apps (force stop / no background running) and `tools\background.ps1`, websites in schedules. On update, `Legacy.cleanup` clears their leftovers once. |
 | 2026-12-15 | **v3.1 (build 6): PC-locked daily limits.** The Snapchat limit is removed (Snapchat has no limit unless you add one; its old setting is cleared on update). **Daily limits for any app** are set in the app under Screen time and are locked: the app can only add a limit or make one shorter; removing, raising or extra time for a limited app is PC-only (`LIMIT_REMOVE`, `LIMIT_SET`, `LIMIT_EXTRA`). Without usage access limited apps stay paused (fail closed). Limits are no longer in profile export/import. `STATUS` lists each limit (package, minutes, used today, paused, extra time). New PC app **DeviceGuard Desktop** (`MDM_Desktop`) runs every PC command from a window. |
-| 2026-12-27 | **Not released yet (still 3.1, build 6; test builds only).** **Screen time** counted too little when an app moved between its own screens: every screen is now counted. **DeviceGuard's service** is started again when Android stops it. **Site timer lock** (`SiteLock.kt`, PC-only): Digital Wellbeing's limits for sites in Chrome can't be opened and changed. **Websites:** the filter can be switched on the phone between AdGuard Family and Cloudflare Family. **Social apps:** the fixed Allowed section is gone, and the lists follow PC changes. |
+| 2026-12-27 | **v3.2 (build 7).** **Screen time** counted too little when an app moved between its own screens: every screen is now counted. **DeviceGuard's service** is started again when Android stops it. **Site timer lock** (`SiteLock.kt`, PC-only): Digital Wellbeing's limits for sites in Chrome can't be opened and changed. **Websites:** the filter can be switched on the phone between AdGuard Family and Cloudflare Family. **Social apps:** the fixed Allowed section is gone, and the lists follow PC changes. **Extra time** from the PC is now added to today's limit; before, it ran out by the clock even if the app wasn't used. **Block app** (`AppBlock.kt`): any app, also by Play Store link; only the PC unblocks it. **Tor block**, on by default. |
 
 © Sakthivel J

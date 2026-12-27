@@ -74,7 +74,7 @@ object Prefs {
      * or tighten a limit; removing or raising one is PC-only). A profile import must not loosen them.
      */
     val ADB_ONLY_KEYS: Set<String> by lazy {
-        SocialBlock.KEYS + setOf(ST_LIMITS, SiteLock.KEY, K_PRIVATE_DNS_HOST, SMART_DNS_OFF, PrivateDns.SEEDED, PrivateDns.LAST_FAMILY)
+        SocialBlock.KEYS + AppBlock.KEYS + setOf(ST_LIMITS, ST_EXTRA, SiteLock.KEY, K_PRIVATE_DNS_HOST, SMART_DNS_OFF, PrivateDns.SEEDED, PrivateDns.LAST_FAMILY)
     }
 
     /** Stores a salted PBKDF2 hash of [secret] under "<name>Salt" / "<name>Hash" / "<name>Algo". */
@@ -163,6 +163,7 @@ object Prefs {
     const val ST_LIMITS = "stLimits"         // JSON {pkg: minutes}
     const val ST_SCHEDULES = "stSchedules"   // JSON [schedule]
     const val ST_TEMP_ALLOW = "stTempAllow"  // JSON {pkg: untilMillis}
+    const val ST_EXTRA = "stExtraToday"      // JSON {day, apps: {pkg: raised limit for that day, minutes}}
     fun stSuspended(c: Context) = Holds.get(c, Hold.SUSPEND_SCREEN_TIME) // changed only through Holds
 
     // ---- Two-factor (TOTP) ----

@@ -18,6 +18,7 @@ enum class Hold(val key: String, val hide: Boolean, val label: String) {
     SUSPEND_APPROVAL("autoSuspended", false, "Approved apps only"),
     SUSPEND_SCREEN_TIME("stSuspended", false, "Screen time"),
     SUSPEND_SOCIAL("socialSuspended", false, "Social media block"),
+    SUSPEND_BLOCKED("blockedSuspended", false, "Block app / Tor block (only the PC unblocks)"),
     HIDE_MANUAL("hideManual", true, "you (Apps / Bloatware)"),
 }
 

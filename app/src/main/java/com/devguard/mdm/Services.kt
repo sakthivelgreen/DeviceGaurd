@@ -18,7 +18,7 @@ import android.os.IBinder
 import java.util.concurrent.Executors
 
 /**
- * Foreground service that enforces the policies: social media block and approved-apps mode (new installs),
+ * Foreground service that enforces the policies: social media block, blocked apps, Tor block and approved-apps mode (new installs),
  * screen time (every minute), the Private DNS lock and its Wi-Fi fallback, automatic date & time, daily update check.
  */
 class GuardService : Service() {
@@ -27,7 +27,7 @@ class GuardService : Service() {
         @Volatile var running = false
             private set
 
-        fun needed(c: Context) = SocialBlock.active(c) || Prefs.approvalMode(c) || ScreenTime.needed(c) || SiteLock.on(c) ||
+        fun needed(c: Context) = SocialBlock.active(c) || AppBlock.active(c) || Prefs.approvalMode(c) || ScreenTime.needed(c) || SiteLock.on(c) ||
             Prefs.privateDnsHost(c) != null || SmartDns.fallbackActive(c) || Prefs.getFlag(c, Prefs.UPD_AUTO)
         fun start(c: Context) { c.startForegroundService(Intent(c, GuardService::class.java)) }
         /** Start or stop the watcher depending on current settings. */
@@ -49,6 +49,7 @@ class GuardService : Service() {
             val replacing = i.getBooleanExtra(Intent.EXTRA_REPLACING, false)
             // Uninstalling / pausing are system calls: off the main thread.
             work.execute {
+                if (runCatching { AppBlock.onInstalled(c, pkg, replacing) }.getOrDefault(false)) return@execute
                 if (runCatching { SocialBlock.onInstalled(c, pkg, replacing) }.getOrDefault(false)) return@execute
                 if (!replacing) runCatching { Approval.onInstalled(c, pkg) }
             }
@@ -68,6 +69,7 @@ class GuardService : Service() {
         runCatching { Holds.migrate(this) } // before screen time / approval act on pauses (B-02)
         work.execute { // a crash here used to kill the whole service (uncaught in a raw Thread)
             runCatching { SocialBlock.sweep(this) }
+            runCatching { AppBlock.sweep(this) }
             runCatching { Approval.sweep(this) }
             runCatching { ScreenTime.evaluate(this) }
         }
@@ -193,7 +195,7 @@ class GuardService : Service() {
         if (!needed(this)) { stopSelf(); return START_NOT_STICKY }
         siteLock.wake()
         netExec.execute { runCatching { PrivateDns.enforce(this) } }
-        work.execute { runCatching { SocialBlock.sweep(this) } } // e.g. after a change from the PC
+        work.execute { runCatching { SocialBlock.sweep(this) }; runCatching { AppBlock.sweep(this) } } // e.g. after a change from the PC
         connectivity.activeNetwork?.let { scheduleCheck(it, 300) }
         return START_STICKY
     }

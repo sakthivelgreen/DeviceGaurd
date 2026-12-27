@@ -77,9 +77,12 @@ object ScreenTime {
     fun setLimit(c: Context, pkg: String, minutes: Int?, fromPc: Boolean = false): Boolean {
         val all = limits(c).toMutableMap()
         if (!fromPc && !appMayChange(all[pkg], minutes)) return false
+        val old = all[pkg]
         if (minutes == null) all.remove(pkg) else all[pkg] = minutes.coerceIn(1, MAX_MIN)
         Prefs.setStr(c, Prefs.ST_LIMITS, JSONObject(all as Map<*, *>).toString())
         if (!fromPc) clearTempAllow(c, pkg) // extra time given before the limit can't outlast it
+        // Today's extra time stays when the PC raises the limit; a lower limit counts at once.
+        if (!fromPc || minutes == null || (old != null && minutes < old)) clearExtra(c, pkg)
         GuardService.refresh(c)
         return true
     }
@@ -123,6 +126,47 @@ object ScreenTime {
     fun clearTempAllow(c: Context, pkg: String) {
         val m = tempAllow(c)
         if (m.remove(pkg) != null) Prefs.setStr(c, Prefs.ST_TEMP_ALLOW, JSONObject(m as Map<*, *>).toString())
+    }
+
+    // ---------- extra time today (PC only) ----------
+    /** Today's raised limits: package → minutes. Empty on a new day. */
+    private fun extraToday(c: Context): Map<String, Int> {
+        val o = runCatching { JSONObject(Prefs.getStr(c, Prefs.ST_EXTRA) ?: "{}") }.getOrDefault(JSONObject())
+        if (o.optLong("day") != startOfDay()) return emptyMap()
+        val apps = o.optJSONObject("apps") ?: return emptyMap()
+        return apps.keys().asSequence().associateWith { apps.getInt(it) }
+    }
+
+    private fun saveExtra(c: Context, m: Map<String, Int>) =
+        Prefs.setStr(c, Prefs.ST_EXTRA, JSONObject().put("day", startOfDay()).put("apps", JSONObject(m)).toString())
+
+    private fun clearExtra(c: Context, pkg: String) {
+        val m = extraToday(c)
+        if (pkg in m) saveExtra(c, m - pkg)
+    }
+
+    /** Today's limit for [pkg]: its daily limit [min], or more if the PC gave extra time today. */
+    fun limitToday(c: Context, pkg: String, min: Int): Int = maxOf(min, extraToday(c)[pkg] ?: 0)
+
+    /**
+     * Today's limit after [add] extra minutes, counted as time in the app, not on the clock. It's added to the
+     * limit (or to earlier extra time), or to the time already used if that is more. Pure (unit-tested).
+     */
+    fun withExtra(limitToday: Int, usedMs: Long, add: Int): Int = maxOf(limitToday, ((usedMs + 59_999) / 60_000).toInt()) + add
+
+    /**
+     * Gives [pkg] [add] more minutes today and returns today's new limit. Without a daily limit it's clock time
+     * ([allowFor]) and returns null. Inside a schedule, or without usage access, it's allowed by the clock as well.
+     */
+    @Synchronized
+    fun addExtra(c: Context, pkg: String, add: Int): Int? {
+        val min = limits(c)[pkg]
+        if (min == null) { allowFor(c, pkg, add, fromPc = true); return null }
+        val total = withExtra(limitToday(c, pkg, min), usageToday(c)[pkg] ?: 0L, add)
+        saveExtra(c, extraToday(c) + (pkg to total))
+        if (!hasUsageAccess(c) || schedules(c).any { isActive(it) && pkg in it.apps }) allowFor(c, pkg, add, fromPc = true)
+        else evaluate(c)
+        return total
     }
 
     fun allowedUntil(c: Context, pkg: String): Long = tempAllow(c)[pkg]?.takeIf { it > System.currentTimeMillis() } ?: 0L
@@ -286,7 +330,10 @@ object ScreenTime {
         if (limits.isNotEmpty()) {
             if (hasUsageAccess(c)) {
                 val usage = usageToday(c)
-                limits.forEach { (pkg, min) -> if ((usage[pkg] ?: 0L) >= min * 60_000L) reasons[pkg] = "daily limit ($min min) reached" }
+                limits.forEach { (pkg, min) ->
+                    val today = limitToday(c, pkg, min) // with the extra time the PC gave today
+                    if ((usage[pkg] ?: 0L) >= today * 60_000L) reasons[pkg] = "today's limit ($today min) reached"
+                }
             } else {
                 // Fail closed: without usage access the locked limits can't be counted.
                 limits.forEach { (pkg, min) -> reasons[pkg] = "usage access is off, so its $min-minute limit can't be counted" }

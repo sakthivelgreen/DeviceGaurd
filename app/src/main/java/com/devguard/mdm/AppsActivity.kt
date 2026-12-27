@@ -33,6 +33,9 @@ class AppsActivity : BaseActivity() {
     /** Apps paused by the social media block (from preferences, so rows need no system calls). */
     private val socialPaused: Set<String> get() = Holds.get(this, Hold.SUSPEND_SOCIAL)
 
+    /** Apps paused by Block app or the Tor block (from preferences). */
+    private val pcBlocked: Set<String> get() = Holds.get(this, Hold.SUSPEND_BLOCKED)
+
     private lateinit var header: LinearLayout
     private lateinit var dyn: LinearLayout
     private val adapter = AppAdapter()
@@ -148,6 +151,14 @@ class AppsActivity : BaseActivity() {
         ) { _, on -> m.setRestriction(UserManager.DISALLOW_INSTALL_APPS, on); true }
         }
 
+        dyn.card("Blocked apps 🔒") {
+            val names = (AppBlock.apps(this@AppsActivity) + pcBlocked).map { SocialBlock.label(this@AppsActivity, it) }.distinct().sortedBy { it.lowercase() }
+            text(if (names.isEmpty()) "None." else names.joinToString(" · "), 14f)
+            text("Tor (Tor Browser, Orbot, Tor VPN): " + if (AppBlock.torBlocked(this@AppsActivity)) "blocked" else "not blocked", 13f)
+            text("To block an app on the phone: tap it below → Actions… → Block app. Only the PC can unblock it.", 12f).alpha = 0.7f
+            button("Block by Play Store link", outlined = true) { blockByLink() }.isEnabled = owner
+        }
+
         dyn.section("All apps: tap one to manage")
     }
 
@@ -183,6 +194,7 @@ class AppsActivity : BaseActivity() {
         if (s?.hidden == true) tags += "HIDDEN"
         if (s?.suspended == true) tags += "SUSPENDED"
         if (s?.noUninstall == true) tags += "NO-UNINSTALL"
+        if (a.pkg in pcBlocked) tags += "BLOCKED (PC unlock only)"
         if (a.pkg in socialPaused) tags += "SOCIAL-BLOCKED"
         if (ScreenTime.hasLimit(this, a.pkg)) tags += "LIMIT-LOCKED"
         if (Prefs.approvalMode(this) && a.pkg !in Prefs.approved(this)) tags += "UNAPPROVED"
@@ -217,15 +229,65 @@ class AppsActivity : BaseActivity() {
 
     /** Permissions, plus Uninstall (user apps) or Bloatware (system apps). */
     private fun actions(a: AppItem) {
-        val items = listOf("Permissions…", if (a.system) "Open Bloatware" else "Uninstall")
+        val blocked = a.pkg in AppBlock.apps(this) || a.pkg in pcBlocked
+        val items = listOf("Permissions…", if (a.system) "Open Bloatware" else "Uninstall",
+            if (blocked) "Unblock (PC only)…" else "Block app (PC unlock only)…")
         MaterialAlertDialogBuilder(this).setTitle(a.label)
             .setItems(items.toTypedArray()) { _, i ->
                 when {
                     i == 0 -> permissions(a)
+                    i == 2 -> if (blocked) unblockInfo(a) else block(a.pkg, a.label, a.system)
                     a.system -> startActivity(android.content.Intent(this, BloatActivity::class.java))
                     else -> confirm("Uninstall ${a.label}?", "The app and its data are removed from the phone.", "Uninstall") { uninstall(a) }
                 }
             }.show()
+    }
+
+    /** Blocks an app that may not be on the phone, from a pasted Play Store link or package name. */
+    private fun blockByLink() {
+        val input = EditText(this).apply {
+            hint = "https://play.google.com/store/apps/details?id=…"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val col = column()
+        col.text("In the Play Store open the app → ⋮ → Share → Copy link, then paste it here. A package name works too.", 13f)
+        col.addView(input)
+        val dlg = MaterialAlertDialogBuilder(this).setTitle("Block by Play Store link").setView(col)
+            .setPositiveButton("Next", null).setNegativeButton("Cancel", null).show()
+        dlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener { // stays open if the link is wrong
+            val pkg = SocialBlock.parse(input.text.toString())
+            if (pkg == null) { input.error = "That isn't a Play Store app link or a package name"; return@setOnClickListener }
+            dlg.dismiss()
+            if (pkg in AppBlock.apps(this)) { toast("Already blocked"); return@setOnClickListener }
+            block(pkg, SocialBlock.label(this, pkg), system = false)
+        }
+    }
+
+    /** Pauses the app (or removes it when it gets installed) until the PC unblocks it. */
+    private fun block(pkg: String, name: String, system: Boolean) {
+        AppControl.protectedReason(this, pkg)?.let { toast(it); return }
+        confirm(
+            "Block $name?",
+            (if (SocialBlock.isInstalled(this, pkg)) "It can't be opened any more. Its data is kept."
+            else "$pkg isn't on this phone. If it's installed, it's removed straight away.") + "\n\nYou can't undo this on the phone, not even with the PIN: only the PC can unblock it " +
+                "(DeviceGuard Desktop → Blocked apps)." + if (system) "\n\nThis is a system app: blocking it can break phone features." else "",
+            "Block",
+        ) {
+            inBackground({ AppBlock.block(this, pkg) }) { problem ->
+                toast(problem ?: "$name is blocked. Only the PC can unblock it.")
+                renderHeader()
+                updated(pkg)
+            }
+        }
+    }
+
+    private fun unblockInfo(a: AppItem) {
+        val col = column()
+        col.text("${a.label} can only be unblocked from the PC: DeviceGuard Desktop → Blocked apps, or:", 14f)
+        if (a.pkg in AppBlock.apps(this)) col.commandRow("Unblock this app:", AdbReceiver.command(AdbReceiver.APP_UNBLOCK, "--es pkg ${a.pkg}"))
+        else col.commandRow("It's paused by the Tor block. Turn that off:", AdbReceiver.command(AdbReceiver.TOR_BLOCK_OFF))
+        MaterialAlertDialogBuilder(this).setTitle("Blocked app").setView(android.widget.ScrollView(this).apply { addView(col) })
+            .setPositiveButton("OK", null).show()
     }
 
     /** Per-app permission control: Let the user decide / Always allow / Always deny, per permission group. */
