@@ -61,6 +61,12 @@ class SettingsActivity : BaseActivity() {
                 button("How to reset the PIN from the PC", outlined = true) { pcResetHelpDialog() }
             }
 
+            if (PcLink.on(context)) card("PC link") {
+                text("✅ On: DeviceGuard Desktop can control this phone over Wi-Fi without USB debugging.", 13f)
+                text("Paired PCs: ${PcLink.pcs(context).joinToString()}", 13f, bold = true)
+                text("Pairing and removing are done from the PC.", 12f).alpha = 0.7f
+            }
+
             card("Two-factor unlock") {
                 text(
                     "After the PIN, also ask for a 6-digit code from Zoho OneAuth or Google Authenticator. Works offline. " +

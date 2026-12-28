@@ -35,7 +35,7 @@ class AdbReceiver : BroadcastReceiver() {
         }.start()
     }
 
-    private fun handle(c: Context, action: String, i: Intent): String {
+    private fun run(c: Context, action: String, i: Intent): String {
         if (action == STATUS) return status(c)
         val m = Mdm(c)
         if (!m.isOwner) return "DeviceGuard is not Device Owner, so nothing was changed."
@@ -67,8 +67,11 @@ class AdbReceiver : BroadcastReceiver() {
             DNS_OFF -> PrivateDns.apply(c, null)
             DNS_FALLBACK_ON -> { SmartDns.setAuto(c, true); "Automatic fallback ON: on a Wi-Fi that blocks the filter's DNS (port 853), Private DNS switches to Automatic there." }
             DNS_FALLBACK_OFF -> { SmartDns.setAuto(c, false); "Automatic fallback OFF: the filter is enforced on every network (a Wi-Fi that blocks port 853 then has no internet)." }
+            LINK_PAIR -> PcLink.pair(c, i.getStringExtra("hash"), i.getStringExtra("pc"))
+            LINK_OFF -> PcLink.off(c)
             RELEASE -> {
                 m.releaseAll()
+                PcLink.off(c)
                 "Device Owner removed: every policy was released. DeviceGuard can now be uninstalled."
             }
             else -> "Unknown command"
@@ -143,6 +146,8 @@ class AdbReceiver : BroadcastReceiver() {
 
         sb.append("Site timer lock: ${onOff(SiteLock.on(c))}${if (SiteLock.on(c)) watchNote(c) else ""}\n")
 
+        sb.append("PC link: ${if (PcLink.on(c)) "ON · paired PCs: ${PcLink.pcs(c).joinToString()}" else "OFF"}\n")
+
         val want = Prefs.privateDnsHost(c)
         val now = PrivateDns.currentHost(c)
         sb.append("Private DNS: ${want?.let { "$it (locked)" } ?: "OFF"} · Android now: ${now ?: "Automatic/off"}")
@@ -154,6 +159,9 @@ class AdbReceiver : BroadcastReceiver() {
     private fun onOff(b: Boolean) = if (b) "ON" else "OFF"
 
     companion object {
+        /** Runs one PC command; also used by [PcLink]. Blocking. */
+        fun handle(c: Context, action: String, i: Intent): String = AdbReceiver().run(c, action, i)
+
         const val PREFIX = "com.devguard.mdm"
         const val STATUS = "STATUS"
         const val SOCIAL_BLOCK_ON = "SOCIAL_BLOCK_ON"
@@ -173,12 +181,14 @@ class AdbReceiver : BroadcastReceiver() {
         const val DNS_OFF = "DNS_OFF"
         const val DNS_FALLBACK_ON = "DNS_FALLBACK_ON"
         const val DNS_FALLBACK_OFF = "DNS_FALLBACK_OFF"
+        const val LINK_PAIR = "LINK_PAIR"
+        const val LINK_OFF = "LINK_OFF"
         const val RELEASE = "RELEASE"
 
         val ACTIONS = setOf(
             STATUS, SOCIAL_BLOCK_ON, SOCIAL_BLOCK_OFF, SOCIAL_ALLOW, SOCIAL_BLOCK,
             APP_BLOCK, APP_UNBLOCK, TOR_BLOCK_ON, TOR_BLOCK_OFF, LIMIT_SET, LIMIT_REMOVE, LIMIT_EXTRA,
-            SITE_LOCK_ON, SITE_LOCK_OFF, DNS_SET, DNS_OFF, DNS_FALLBACK_ON, DNS_FALLBACK_OFF, RELEASE,
+            SITE_LOCK_ON, SITE_LOCK_OFF, DNS_SET, DNS_OFF, DNS_FALLBACK_ON, DNS_FALLBACK_OFF, LINK_PAIR, LINK_OFF, RELEASE,
         )
 
         private const val PKG_HELP = "Give the app's package name, e.g. --es pkg com.instagram.android"

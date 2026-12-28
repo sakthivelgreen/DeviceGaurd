@@ -18,10 +18,11 @@ class PinResetReceiver : BroadcastReceiver() {
         if (i.action != ACTION) return
         // PIN + authenticator lock (the authenticator phone may be lost) removed, wrong-attempt lockout cleared.
         Session.resetCredentials(c)
-        resultData = "DeviceGuard PIN cleared (and two-factor turned off). Open the app on the phone to create a new PIN."
+        resultData = DONE
     }
 
     companion object {
+        const val DONE = "DeviceGuard PIN cleared (and two-factor turned off). Open the app on the phone to create a new PIN."
         const val ACTION = "com.devguard.mdm.RESET_PIN"
         const val ADB_COMMAND = "adb shell am broadcast -a $ACTION -n ${BuildConfig.APPLICATION_ID}/.PinResetReceiver"
     }

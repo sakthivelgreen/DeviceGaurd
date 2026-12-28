@@ -12,6 +12,18 @@ import java.util.Calendar
 /** Unit tests for pure logic (A-04). Run: gradlew testDebugUnitTest */
 class LogicTest {
 
+    // ---------- PcLink ----------
+
+    @Test fun linkAcceptsOnlyThePairedToken() {
+        val a = PcLink.sha256("token-a".toByteArray())
+        val entries = setOf("$a|Home PC", "${PcLink.sha256("token-b".toByteArray())}|Work PC")
+        assertEquals(64, a.length)
+        assertEquals("$a|Home PC", PcLink.match(entries, a))
+        assertNull(PcLink.match(entries, PcLink.sha256("token-c".toByteArray())))
+        assertNull(PcLink.match(entries, PcLink.sha256(ByteArray(0)))) // no token sent
+        assertNull(PcLink.match(emptySet(), a))
+    }
+
     // ---------- ScreenTime.isActive ----------
 
     /** A Calendar on a given weekday (Calendar.MONDAY …) at hh:mm. */

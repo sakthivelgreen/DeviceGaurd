@@ -30,8 +30,8 @@ android {
         applicationId = "com.devguard.mdm"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "3.2"
+        versionCode = 8
+        versionName = "3.3"
     }
 
     signingConfigs {

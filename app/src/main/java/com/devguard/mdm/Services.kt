@@ -27,7 +27,7 @@ class GuardService : Service() {
         @Volatile var running = false
             private set
 
-        fun needed(c: Context) = SocialBlock.active(c) || AppBlock.active(c) || Prefs.approvalMode(c) || ScreenTime.needed(c) || SiteLock.on(c) ||
+        fun needed(c: Context) = SocialBlock.active(c) || AppBlock.active(c) || Prefs.approvalMode(c) || ScreenTime.needed(c) || SiteLock.on(c) || PcLink.on(c) ||
             Prefs.privateDnsHost(c) != null || SmartDns.fallbackActive(c) || Prefs.getFlag(c, Prefs.UPD_AUTO)
         fun start(c: Context) { c.startForegroundService(Intent(c, GuardService::class.java)) }
         /** Start or stop the watcher depending on current settings. */
@@ -66,6 +66,7 @@ class GuardService : Service() {
         running = true
         val f = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addAction(Intent.ACTION_PACKAGE_CHANGED); addDataScheme("package") }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, RECEIVER_EXPORTED) else registerReceiver(receiver, f)
+        Thread { runCatching { PcLink.sync(applicationContext) } }.start() // creates its key the first time: off the main thread
         runCatching { Holds.migrate(this) } // before screen time / approval act on pauses (B-02)
         work.execute { // a crash here used to kill the whole service (uncaught in a raw Thread)
             runCatching { SocialBlock.sweep(this) }
@@ -202,6 +203,7 @@ class GuardService : Service() {
 
     override fun onDestroy() {
         running = false
+        PcLink.stop(applicationContext)
         siteLock.quit()
         runCatching { unregisterReceiver(receiver) }
         runCatching { contentResolver.unregisterContentObserver(dnsObserver) }

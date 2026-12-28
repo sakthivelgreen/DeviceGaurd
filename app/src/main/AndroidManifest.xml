@@ -115,6 +115,8 @@
                 <action android:name="com.devguard.mdm.DNS_OFF" />
                 <action android:name="com.devguard.mdm.DNS_FALLBACK_ON" />
                 <action android:name="com.devguard.mdm.DNS_FALLBACK_OFF" />
+                <action android:name="com.devguard.mdm.LINK_PAIR" />
+                <action android:name="com.devguard.mdm.LINK_OFF" />
                 <action android:name="com.devguard.mdm.RELEASE" />
             </intent-filter>
         </receiver>
